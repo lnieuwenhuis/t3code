@@ -1,4 +1,4 @@
-import { enumerateHourStarts, formatHourShort, makeWindow } from "@t3tools/shared/usageFormat";
+import { enumerateHourStarts, formatHourShort, makeUsageWindow } from "@t3tools/shared/usageFormat";
 import type { ModelTotals } from "@t3tools/shared/usageMerge";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -53,7 +53,7 @@ describe("model rates", () => {
 describe("breakdownHourLabel", () => {
   it("dates the repeated wall hour on either side of a spring-forward day", () => {
     const window = {
-      ...makeWindow(1, new Date("2026-03-08T14:30:00Z"), "hour"),
+      ...makeUsageWindow("24h", new Date("2026-03-08T14:30:00Z")),
       timeZone: "America/New_York",
     };
     const hours = enumerateHourStarts(window.sinceTime ?? "", window.untilTime ?? "");
@@ -68,7 +68,7 @@ describe("breakdownHourLabel", () => {
 
   it("keeps hour-only labels when the window's ends differ", () => {
     const window = {
-      ...makeWindow(1, new Date("2026-03-10T14:30:00Z"), "hour"),
+      ...makeUsageWindow("24h", new Date("2026-03-10T14:30:00Z")),
       timeZone: "America/New_York",
     };
     const hours = enumerateHourStarts(window.sinceTime ?? "", window.untilTime ?? "");

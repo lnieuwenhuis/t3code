@@ -78,6 +78,7 @@ function setup(
       ready: Effect.void,
       probe: Effect.sync(() => probe()),
       inboundFrames: Effect.succeed(0),
+      awaitingReply: Effect.succeed(false),
       closed: Effect.never,
       subscribeServerConfig: () => Stream.empty,
     };
@@ -110,6 +111,7 @@ function setup(
       remove: () => Effect.void,
       removeRoute: () => Effect.void,
       reorderRoutes: () => Effect.void,
+      setLabel: () => Effect.die("Unexpected label update"),
       removeRelayEnvironments: () => Effect.void,
       setCompatibility: () => Effect.void,
       setEnabled: (id, enabled) =>

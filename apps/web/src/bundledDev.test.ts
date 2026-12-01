@@ -84,9 +84,8 @@ export const startup = Promise.resolve().then(() => globalThis.onStarted(Shared(
           },
         },
       },
-      server: { host: "127.0.0.1", port: 0 },
+      server: { middlewareMode: true, ws: false },
     });
-    await server.listen();
     for (const [file, code] of await bundled) {
       const target = NodePath.join(output, file);
       await NodeFSP.mkdir(NodePath.dirname(target), { recursive: true });
@@ -97,6 +96,7 @@ export const startup = Promise.resolve().then(() => globalThis.onStarted(Shared(
     await NodeFSP.writeFile(
       runner,
       `import assert from "node:assert/strict";
+import { writeFile } from "node:fs/promises";
 const started = Promise.withResolvers();
 globalThis.window = globalThis;
 globalThis.addEventListener = () => {};
@@ -115,10 +115,12 @@ await import("./assets/index.js");
 const element = await started.promise;
 assert.equal(element.props.children, "ready");
 assert.equal(typeof window.$RefreshReg$, "function");
-console.log("App started with React refresh ready.");`,
+await writeFile(new URL("./started.txt", import.meta.url), "App started with React refresh ready.");`,
     );
-    const result = await execFile("node", [runner]);
-    expect(result.stdout).toContain("App started with React refresh ready.");
+    await execFile("node", [runner]);
+    expect(await NodeFSP.readFile(NodePath.join(output, "started.txt"), "utf8")).toBe(
+      "App started with React refresh ready.",
+    );
   } finally {
     await server?.close();
     await NodeFSP.rm(root, { recursive: true, force: true });
