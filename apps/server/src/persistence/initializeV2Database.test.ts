@@ -10,6 +10,7 @@ import { assert, it } from "@effect/vitest";
 import { ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
 import * as Predicate from "effect/Predicate";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -69,9 +70,10 @@ it.effect.each([52, 53, 54] as const)(
       const databaseLayer = SqlitePersistence.layerConfig.pipe(
         Layer.provide(ServerConfig.layer({ ...config, dbPath: destinationPath })),
       );
-      const stores = Layer.mergeAll(EventStore.layer, ProjectionStore.layer).pipe(
-        Layer.provideMerge(databaseLayer),
-      );
+      const stores = Layer.mergeAll(
+        EventStore.layer,
+        ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
+      ).pipe(Layer.provideMerge(databaseLayer));
       const sink = EventSink.layer.pipe(Layer.provide(stores));
       const importer = LegacyV1ThreadImporter.layer.pipe(
         Layer.provideMerge(Layer.mergeAll(stores, sink)),

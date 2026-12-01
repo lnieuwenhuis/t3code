@@ -8,7 +8,12 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { PositiveInt, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  GitRefName,
+  PositiveInt,
+  trimAsciiWhitespace,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 
 export interface NormalizedAzureDevOpsPullRequestRecord {
@@ -56,8 +61,8 @@ const AzureDevOpsPullRequestSchema = Schema.Struct({
       }),
     ),
   ),
-  sourceRefName: TrimmedNonEmptyString,
-  targetRefName: TrimmedNonEmptyString,
+  sourceRefName: GitRefName,
+  targetRefName: GitRefName,
   /** The source branch's tip as of Azure's last merge evaluation: the pull request's head. */
   lastMergeSourceCommit: Schema.optional(
     Schema.NullOr(Schema.Struct({ commitId: Schema.optional(Schema.NullOr(Schema.String)) })),
@@ -171,6 +176,7 @@ function normalizeAzureDevOpsPullRequestRecord(
   raw: Schema.Schema.Type<typeof AzureDevOpsPullRequestSchema>,
 ): NormalizedAzureDevOpsPullRequestRecord {
   const forkSource = raw.forkSource ?? undefined;
+  const forkRefName = trimAsciiWhitespace(forkSource?.name ?? "");
   const forkProjectName = trimOptionalString(forkSource?.repository?.project?.name);
   const forkRepositoryName = trimOptionalString(forkSource?.repository?.name);
   const headRepositoryNameWithOwner =
@@ -187,7 +193,7 @@ function normalizeAzureDevOpsPullRequestRecord(
     title: raw.title,
     url: normalizeAzureDevOpsPullRequestUrl(raw),
     baseRefName: normalizeRefName(raw.targetRefName),
-    headRefName: normalizeRefName(trimOptionalString(forkSource?.name) ?? raw.sourceRefName),
+    headRefName: normalizeRefName(forkRefName || raw.sourceRefName),
     ...(headSha ? { headSha } : {}),
     state,
     ...(raw.isDraft === true ? { isDraft: true } : {}),
