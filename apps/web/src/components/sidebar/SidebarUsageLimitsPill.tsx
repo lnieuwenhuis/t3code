@@ -57,7 +57,7 @@ function SidebarUsageLimitsPillContent() {
   return (
     <div
       role="group"
-      aria-label={gt("Usage limits")}
+      aria-label={gt`Usage limits`}
       className="grid w-full auto-rows-[1.75rem] overflow-hidden rounded-lg bg-sidebar-control-surface text-xs font-medium"
       style={{
         gridTemplateColumns: `repeat(${sidebarLimitColumns(limits.length, layout)}, minmax(0, 1fr))`,
@@ -86,10 +86,7 @@ function SidebarLimitSegment({
         render={
           <button
             type="button"
-            aria-label={gt("{label}: {remaining}% left. Open usage limits.", {
-              label,
-              remaining: limit.remainingPercent,
-            })}
+            aria-label={gt`${{ label }}: ${{ remaining: limit.remainingPercent }}% left. Open usage limits.`}
             className={cn(
               "flex min-w-0 items-center justify-center gap-1.5 px-2 outline-none transition-colors hover:bg-sidebar-row-hover focus-visible:bg-sidebar-row-hover",
               TONE_STYLES[limit.tone],
@@ -127,7 +124,7 @@ function SidebarLimitDetails({
     <div className="flex flex-col gap-0.5">
       <span className="text-foreground">
         {limit.accountCount > 1
-          ? gt("{label} · {count} accounts", { label, count: limit.accountCount })
+          ? gt`${{ label }} · ${{ count: limit.accountCount }} accounts`
           : label}
       </span>
       {limit.windows.map((window) => {
@@ -137,16 +134,12 @@ function SidebarLimitDetails({
             ? null
             : window.resetsAt <= now
               ? m(msg("resets now"))
-              : m(
-                  msg("resets in {duration}", {
-                    duration: formatDuration(window.resetsAt - now, m),
-                  }),
-                );
+              : m(msg`resets in ${{ duration: formatDuration(window.resetsAt - now, m) }}`);
         return (
           <span key={window.id} className="text-muted-foreground tabular-nums">
             {resetsIn === null
-              ? gt("{label}: {remaining}% left", values)
-              : gt("{label}: {remaining}% left · {resetsIn}", { ...values, resetsIn })}
+              ? gt`${{ label: values.label }}: ${{ remaining: values.remaining }}% left`
+              : gt`${{ label: values.label }}: ${{ remaining: values.remaining }}% left · ${{ resetsIn }}`}
           </span>
         );
       })}
