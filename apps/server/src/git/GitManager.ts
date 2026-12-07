@@ -1508,7 +1508,7 @@ export const make = Effect.gen(function* () {
               isGitManagerError(primaryCause) ? primaryCause : materializationError(primaryCause),
             )
           : changeRequestHeadRef(cwd, pullRequest).pipe(
-              Effect.catch(() => Effect.fail(materializationError(primaryCause))),
+              Effect.mapError(() => materializationError(primaryCause)),
               Effect.flatMap((head) =>
                 gitCore
                   .fetchRefIntoBranch({ cwd, ...head, branch: localBranch })

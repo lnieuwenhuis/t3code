@@ -106,13 +106,15 @@ function setup(
       networkStatus: yield* SubscriptionRef.make<NetworkStatus>("online"),
       start: Effect.void,
       register: () => Effect.succeed(true),
+      relayGeneration: Effect.die("Unexpected relay generation read"),
       assertKnownAddress: () => Effect.die("Unexpected address check"),
       reconcilePlatform: () => Effect.void,
       remove: () => Effect.void,
       removeRoute: () => Effect.void,
       reorderRoutes: () => Effect.void,
-      setLabel: () => Effect.die("Unexpected label update"),
+      followServerLabel: () => Effect.die("Unexpected label update"),
       removeRelayEnvironments: () => Effect.void,
+      setPinned: () => Effect.die("Unexpected environment pin"),
       setCompatibility: () => Effect.void,
       setEnabled: (id, enabled) =>
         Effect.sync(() => {
