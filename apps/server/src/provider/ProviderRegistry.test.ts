@@ -15,6 +15,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -44,7 +45,11 @@ import { deepMerge } from "@t3tools/shared/Struct";
 import { createModelCapabilities } from "@t3tools/shared/model";
 import { applyServerSettingsPatch } from "@t3tools/shared/serverSettings";
 
-import { checkCodexProviderStatus, type CodexAppServerProviderSnapshot } from "./CodexProvider.ts";
+import {
+  checkCodexProviderStatus,
+  makePendingCodexProvider,
+  type CodexAppServerProviderSnapshot,
+} from "./CodexProvider.ts";
 import { BUNDLED_CLAUDE_MODEL_CATALOG } from "./ClaudeModelCatalog.ts";
 import { checkClaudeProviderStatus, probeClaudeWorkspaceSnapshot } from "./ClaudeProvider.ts";
 import * as BackgroundPolicy from "../background/BackgroundPolicy.ts";
@@ -721,6 +726,35 @@ it.layer(
           driver: ProviderDriverKind.make("codex"),
         });
         assert.strictEqual(classified.compatibilityAdvisory?.status, "broken");
+      }),
+    );
+
+    it.effect("keeps Codex's built-in slash commands when the app-server probe fails", () =>
+      Effect.gen(function* () {
+        if ((yield* HostProcess.Platform) === "win32") return;
+        const { binaryPath } = yield* writeFakeCodexCli(
+          [`if [ "$1" = "--version" ]; then echo 0.174.0; exit 0; fi`, `exit 1`].join("\n"),
+        );
+        const settings = decodeCodexSettings({ binaryPath });
+
+        const status = yield* checkCodexProviderStatus(settings);
+
+        assert.strictEqual(status.status, "error");
+        assert.deepStrictEqual(
+          status.slashCommands.map((command) => command.name),
+          ["compact", "goal", "feedback"],
+        );
+      }),
+    );
+
+    it.effect("keeps Codex's built-in slash commands before the first probe finishes", () =>
+      Effect.gen(function* () {
+        const status = yield* makePendingCodexProvider(defaultCodexSettings);
+
+        assert.deepStrictEqual(
+          status.slashCommands.map((command) => command.name),
+          ["compact", "goal", "feedback"],
+        );
       }),
     );
   });
@@ -2241,21 +2275,6 @@ it.layer(
         }),
     );
 
-    // A login shell stand-in that prints the capture with one more PATH entry, as a profile edited
-    // after launch would.
-    const withLateLoginShell = <A, E, R>(effect: (shell: string) => Effect.Effect<A, E, R>) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-login-shell-" });
-        const shell = `${dir}/sh`;
-        yield* fs.writeFileString(
-          shell,
-          '#!/bin/sh\nPATH=/opt/late:/usr/bin exec /bin/sh -c "$2"\n',
-        );
-        yield* fs.chmod(shell, 0o755);
-        return yield* effect(shell);
-      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer));
-
     it.effect.each([
       {
         name: "Windows PATH",
@@ -2269,92 +2288,103 @@ it.layer(
         path: "/usr/bin",
         expectedPath: "/opt/late:/usr/bin",
       },
-    ])("rebuilds only instances missing their CLI when a refresh finds a new $name", (host) =>
-      withLateLoginShell((shell) => {
-        const env: NodeJS.ProcessEnv = { PATH: host.path, SHELL: shell };
-        return Effect.gen(function* () {
-          const driver = ProviderDriverKind.make("codex");
-          const makeInstance = (id: string, installed: boolean): ProviderInstance => {
-            const instanceId = ProviderInstanceId.make(id);
-            const provider = {
-              instanceId,
-              driver,
-              status: installed ? "ready" : "error",
-              enabled: true,
-              installed,
-              auth: { status: "unknown" },
-              checkedAt: "1970-01-01T00:00:00.000Z",
-              version: null,
-              models: [],
-              slashCommands: [],
-              skills: [],
-            } as const satisfies ServerProvider;
-            return {
-              instanceId,
-              driverKind: driver,
-              continuationIdentity: { driverKind: driver, continuationKey: `codex:${id}` },
-              displayName: undefined,
-              enabled: true,
-              snapshot: {
-                resolveMaintenance: () =>
-                  Effect.succeed(
-                    makeManualOnlyProviderMaintenanceCapabilities({
-                      provider: driver,
-                      packageName: null,
-                    }),
-                  ),
-                getSnapshot: Effect.succeed(provider),
-                refresh: Effect.succeed(provider),
-                streamChanges: Stream.empty,
-                applyUsageLimits: () => Effect.void,
-              },
-              orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
-              textGeneration: {} as ProviderInstance["textGeneration"],
-            };
+    ])("rebuilds only instances missing their CLI when a refresh finds a new $name", (host) => {
+      const shell = "/bin/sh";
+      const env: NodeJS.ProcessEnv = { PATH: host.path, SHELL: shell };
+      return Effect.gen(function* () {
+        const driver = ProviderDriverKind.make("codex");
+        const makeInstance = (id: string, installed: boolean): ProviderInstance => {
+          const instanceId = ProviderInstanceId.make(id);
+          const provider = {
+            instanceId,
+            driver,
+            status: installed ? "ready" : "error",
+            enabled: true,
+            installed,
+            auth: { status: "unknown" },
+            checkedAt: "1970-01-01T00:00:00.000Z",
+            version: null,
+            models: [],
+            slashCommands: [],
+            skills: [],
+          } as const satisfies ServerProvider;
+          return {
+            instanceId,
+            driverKind: driver,
+            continuationIdentity: { driverKind: driver, continuationKey: `codex:${id}` },
+            displayName: undefined,
+            enabled: true,
+            snapshot: {
+              resolveMaintenance: () =>
+                Effect.succeed(
+                  makeManualOnlyProviderMaintenanceCapabilities({
+                    provider: driver,
+                    packageName: null,
+                  }),
+                ),
+              getSnapshot: Effect.succeed(provider),
+              refresh: Effect.succeed(provider),
+              streamChanges: Stream.empty,
+              applyUsageLimits: () => Effect.void,
+            },
+            orchestrationAdapter: {} as ProviderInstance["orchestrationAdapter"],
+            textGeneration: {} as ProviderInstance["textGeneration"],
           };
-          const instances = [makeInstance("present", true), makeInstance("missing", false)];
-          const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
-          const changes = yield* PubSub.unbounded<void>();
-          const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
-            Effect.provide(
-              ProviderRegistry.layer.pipe(
-                Layer.provide(
-                  Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
-                    rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
-                  }),
-                ),
-                Layer.provideMerge(
-                  Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
-                    getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
-                    listInstances: Effect.succeed(instances),
-                    listUnavailable: Effect.succeed([]),
-                    streamChanges: Stream.fromPubSub(changes),
-                    subscribeChanges: PubSub.subscribe(changes),
-                  }),
-                ),
-                Layer.provideMerge(
-                  ServerConfig.layerTest(process.cwd(), {
-                    prefix: "t3-provider-registry-path-",
-                  }),
-                ),
-                Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        };
+        const instances = [makeInstance("present", true), makeInstance("missing", false)];
+        const rebuilt: Array<ReadonlyArray<ProviderInstanceId>> = [];
+        const changes = yield* PubSub.unbounded<void>();
+        const registry = yield* ProviderRegistry.ProviderRegistry.pipe(
+          Effect.provide(
+            ProviderRegistry.layer.pipe(
+              Layer.provide(
+                Layer.mock(ProviderInstanceRegistryMutator.ProviderInstanceRegistryMutator)({
+                  rebuild: (ids) => Effect.sync(() => void rebuilt.push(ids)),
+                }),
               ),
+              Layer.provideMerge(
+                Layer.succeed(ProviderInstanceRegistry.ProviderInstanceRegistry, {
+                  getInstance: (id) => Effect.succeed(instances.find((i) => i.instanceId === id)),
+                  listInstances: Effect.succeed(instances),
+                  listUnavailable: Effect.succeed([]),
+                  streamChanges: Stream.fromPubSub(changes),
+                  subscribeChanges: PubSub.subscribe(changes),
+                }),
+              ),
+              Layer.provideMerge(
+                ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-provider-registry-path-",
+                }),
+              ),
+              Layer.provide(
+                layerMockSpawner((args) => {
+                  assert.strictEqual(host.platform, "linux");
+                  assert.strictEqual(args[0], "-ilc");
+                  assert.include(args[1] ?? "", "__T3CODE_ENV_PATH_START__");
+                  return {
+                    stdout: `__T3CODE_ENV_PATH_START__\n${host.expectedPath}\n__T3CODE_ENV_PATH_END__\n`,
+                    stderr: "",
+                    code: 0,
+                  };
+                }),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
             ),
-          );
-
-          yield* registry.refresh();
-
-          assert.strictEqual(env.PATH, host.expectedPath);
-          assert.deepStrictEqual(rebuilt, [[ProviderInstanceId.make("missing")]]);
-        }).pipe(
-          Effect.provideService(HostProcess.Platform, host.platform),
-          Effect.provideService(HostProcess.Environment, env),
-          Effect.provideService(WindowsShellEnvironment, () =>
-            Effect.succeed({ PATH: "C:\\Windows;C:\\Tools" }),
           ),
         );
-      }),
-    );
+
+        yield* registry.refresh();
+
+        assert.strictEqual(env.PATH, host.expectedPath);
+        assert.deepStrictEqual(rebuilt, [[ProviderInstanceId.make("missing")]]);
+      }).pipe(
+        Effect.provideService(HostProcess.Platform, host.platform),
+        Effect.provideService(HostProcess.Environment, env),
+        Effect.provideService(WindowsShellEnvironment, () =>
+          Effect.succeed({ PATH: "C:\\Windows;C:\\Tools" }),
+        ),
+      );
+    });
 
     it.effect("rescans a requested cwd whose snapshot is still current", () =>
       Effect.gen(function* () {
@@ -2982,12 +3012,12 @@ it.layer(
 
     it.effect("re-probes when settings change the codex binaryPath", () =>
       Effect.gen(function* () {
-        const firstMissing = `t3code_codex_first_`;
-        const secondMissing = `t3code_codex_second_`;
+        const firstMissing = "t3code_codex_first_";
+        const secondMissing = "t3code_codex_second_";
         const spawnedCommands: Array<string> = [];
         const secondProbeStarted = yield* Deferred.make<void>();
         const releaseSecondProbe = yield* Deferred.make<void>();
-        const allowLazySettingsStream = yield* Deferred.make<void>();
+        const allowSettingsChanges = yield* Deferred.make<void>();
         const mutableServerSettings = yield* makeMutableServerSettingsService(
           decodeServerSettings(
             deepMerge(encodedDefaultServerSettings, {
@@ -3004,9 +3034,9 @@ it.layer(
         );
         const serverSettings = {
           ...mutableServerSettings,
-          streamChanges: Stream.unwrap(
-            Deferred.await(allowLazySettingsStream).pipe(
-              Effect.as(mutableServerSettings.streamChanges),
+          subscribeChanges: mutableServerSettings.subscribeChanges.pipe(
+            Effect.map((changes) =>
+              Stream.unwrap(Deferred.await(allowSettingsChanges).pipe(Effect.as(changes))),
             ),
           ),
         } satisfies ServerSettingsModule.ServerSettingsService["Service"];
@@ -3050,7 +3080,12 @@ it.layer(
           ),
           Layer.updateService(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
             ChildProcessSpawner.make((command) => {
-              if (command._tag !== "StandardCommand") return spawner.spawn(command);
+              if (
+                command._tag !== "StandardCommand" ||
+                (command.command !== firstMissing && command.command !== secondMissing)
+              ) {
+                return spawner.spawn(command);
+              }
               spawnedCommands.push(command.command);
               const beforeSpawn =
                 command.command === secondMissing
@@ -3058,7 +3093,12 @@ it.layer(
                       Effect.andThen(Deferred.await(releaseSecondProbe)),
                     )
                   : Effect.void;
-              return beforeSpawn.pipe(Effect.andThen(spawner.spawn(command)));
+              const missingExecutable = PlatformError.systemError({
+                _tag: "NotFound",
+                module: "ChildProcess",
+                method: "spawn",
+              });
+              return beforeSpawn.pipe(Effect.andThen(Effect.fail(missingExecutable)));
             }),
           ),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -3088,10 +3128,11 @@ it.layer(
           assert.strictEqual(initialCodex?.installed, false);
           assert.deepStrictEqual(spawnedCommands, [firstMissing]);
 
-          const pendingRebuild = yield* Stream.toPull(
-            codexSnapshots.pipe(
-              Stream.filter((provider) => provider.status === "warning" && !provider.installed),
-            ),
+          const pendingRebuild = yield* codexSnapshots.pipe(
+            Stream.filter((provider) => provider.status === "warning" && !provider.installed),
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild({ startImmediately: true }),
           );
           yield* serverSettings.updateSettings({
             providerInstances: {
@@ -3103,15 +3144,18 @@ it.layer(
               },
             },
           });
-          yield* Deferred.succeed(allowLazySettingsStream, undefined);
+          yield* Deferred.succeed(allowSettingsChanges, undefined);
 
           yield* Deferred.await(secondProbeStarted);
-          yield* pendingRebuild;
-          const rebuiltError = yield* Stream.toPull(
-            codexSnapshots.pipe(Stream.filter((provider) => provider.status === "error")),
+          assert.lengthOf(yield* Fiber.join(pendingRebuild), 1);
+          const rebuiltError = yield* codexSnapshots.pipe(
+            Stream.filter((provider) => provider.status === "error"),
+            Stream.take(1),
+            Stream.runCollect,
+            Effect.forkChild({ startImmediately: true }),
           );
           yield* Deferred.succeed(releaseSecondProbe, undefined);
-          const [reprobedCodex] = yield* rebuiltError;
+          const [reprobedCodex] = yield* Fiber.join(rebuiltError);
           assert.deepStrictEqual(spawnedCommands, [firstMissing, secondMissing]);
           assert.strictEqual(reprobedCodex?.status, "error");
           assert.strictEqual(reprobedCodex?.installed, false);

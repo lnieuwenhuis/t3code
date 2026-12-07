@@ -13,6 +13,7 @@ const legacyReaders = ["orchestration-v2/legacy/", "persistence/Migrations/"] as
 const legacyReaderFiles: Record<string, string> = {
   "serverSettings.ts": "one-time provider history for settings migration",
   "persistence/DatabaseMaintenance.ts": "checks for unimported records before deleting V1 data",
+  "persistence/LegacyThreadContentMaintenance.ts": "purges copied V1 content for deleted threads",
   // Verifies this fork's V1 index and table schemas on the private snapshot before V2 publishes it.
   "persistence/reconcileForkV1Snapshot.ts": "fork V1 snapshot schema check before V2 publish",
 };
@@ -81,4 +82,13 @@ it("keeps the legacy importer out of reach of new code", () => {
     "project/ProjectService.ts",
     "serverRuntimeStartup.ts",
   ]);
+});
+
+it("keeps V1 content maintenance behind the V2 purge", () => {
+  const callers = relativeSources
+    .filter(({ source }) =>
+      /from\s+["'][^"']*\/LegacyThreadContentMaintenance\.ts["']/.test(source),
+    )
+    .map(({ path }) => path);
+  assert.deepEqual(callers, ["orchestration-v2/ProjectionMaintenance.ts"]);
 });

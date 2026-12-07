@@ -9,6 +9,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import type * as SqlError from "effect/sql/SqlError";
 
+import { makeLegacyThreadContentMaintenance } from "../persistence/LegacyThreadContentMaintenance.ts";
 import {
   EVENT_LOG_PRUNE_MARK,
   EVENT_LOG_PRUNED_THROUGH,
@@ -79,8 +80,6 @@ export const DELETED_THREAD_CONTENT_TABLES = [
   "orchestration_v2_projection_runtime_requests",
   "orchestration_v2_projection_plans",
   "mcp_app_model_context",
-  // A legacy thread's transcript source; deleting it means the importer has nothing to restore.
-  "projection_thread_messages",
 ] as const;
 
 type MetadataRow = {
@@ -93,6 +92,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
   ProjectionMaintenanceV2,
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const legacyContent = makeLegacyThreadContentMaintenance(sql);
 
     const writeMetadata = (name: string, sequence: number, at: DateTime.Utc) => sql`
       INSERT INTO orchestration_v2_projection_metadata (
@@ -398,6 +398,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
                   (table) =>
                     sql`EXISTS (SELECT 1 FROM ${sql(table)} WHERE thread_id = thread.thread_id)`,
                 ),
+                legacyContent.hasMessages(sql`thread.thread_id`),
               ])
         }
     `.pipe(NodeSqliteClient.readOnly);
@@ -471,6 +472,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
             RETURNING 1 AS purged
           `);
         }
+        yield* drain(legacyContent.deleteMessageBatch(threadId, stillDeleted, PURGE_BATCH_SIZE));
         // Keep only what the pruner keeps for any stream: replay still delivers the deletion.
         yield* drain(sql`
           DELETE FROM orchestration_events
@@ -521,10 +523,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
           WHERE thread_id = ${threadId} AND transcript_imported_at IS NULL AND ${stillDeleted}
         `;
         // Last, because the new title is what marks the purge as done.
-        yield* sql`
-          UPDATE projection_threads SET title = ${DELETED_THREAD_TITLE}
-          WHERE thread_id = ${threadId} AND ${stillDeleted}
-        `;
+        yield* legacyContent.scrubTitle(threadId, stillDeleted, DELETED_THREAD_TITLE);
         yield* sql`
           UPDATE orchestration_v2_projection_threads
           SET title = ${DELETED_THREAD_TITLE}, payload_json = ${tombstone}

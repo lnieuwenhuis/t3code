@@ -14,6 +14,7 @@ import type {
   SDKMessage,
   SDKResultMessage,
   SDKUserMessage,
+  SessionCronSummary,
   SpawnedProcess,
   SpawnOptions,
 } from "@anthropic-ai/claude-agent-sdk";
@@ -2777,6 +2778,9 @@ describe("ClaudeAdapterV2 native fork", () => {
       const configDir = yield* fileSystem.makeTempDirectoryScoped({
         prefix: "t3-claude-root-change-",
       });
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-moved-workspace-",
+      });
       const sourceSessionId = "11111111-1111-4111-8111-111111111111";
       const sourceCursor = "aaaaaaaa-0000-4000-8000-000000000002";
       const projectDir = NodePath.join(configDir, "projects", "-old-workspace");
@@ -2875,7 +2879,7 @@ describe("ClaudeAdapterV2 native fork", () => {
         runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
-          cwd: "/workspace",
+          cwd: workspace,
         }),
       });
       const sourceProviderThread = yield* runtime.ensureThread({
@@ -2887,7 +2891,7 @@ describe("ClaudeAdapterV2 native fork", () => {
         runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
-          cwd: "/workspace",
+          cwd: workspace,
         }),
       });
       const now = yield* DateTime.now;
@@ -2988,13 +2992,13 @@ describe("ClaudeAdapterV2 native fork", () => {
         runtimePolicy: ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
-          cwd: "/workspace",
+          cwd: workspace,
         }),
       });
 
       assert.equal(openedQueries[0]?.options.resume, forkedSessionId);
       assert.equal(openedQueries[0]?.options.sessionId, undefined);
-      assert.equal(openedQueries[0]?.options.cwd, NodePath.resolve("/workspace"));
+      assert.equal(openedQueries[0]?.options.cwd, workspace);
     }).pipe(
       Effect.provide(
         Layer.mergeAll(
@@ -7322,20 +7326,25 @@ describe("ClaudeAdapterV2 background wake turns", () => {
   );
 
   describe("a model change after a Claude Code update", () => {
-    /** An install as the Claude installer lays it out: one file per version and a link. */
+    // A directory junction exercises the same realpath change without Windows symlink privileges.
     const makeInstall = Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
+      const isWindows = yield* HostProcess.isWindows;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-program-" });
-      const link = NodePath.join(root, "claude");
+      const link = NodePath.join(root, "current");
+      const executableName = isWindows ? "claude.exe" : "claude";
       const install = (version: string) => {
-        const file = NodePath.join(root, version);
-        NodeFS.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
+        const directory = NodePath.join(root, version);
+        NodeFS.mkdirSync(directory);
+        NodeFS.writeFileSync(NodePath.join(directory, executableName), "#!/bin/sh\n", {
+          mode: 0o755,
+        });
         NodeFS.rmSync(link, { force: true });
-        NodeFS.symlinkSync(file, link);
+        NodeFS.symlinkSync(directory, link, isWindows ? "junction" : "dir");
       };
       install("1.0.0");
       return {
-        settings: { ...DEFAULT_CLAUDE_SETTINGS, binaryPath: link },
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, binaryPath: NodePath.join(link, executableName) },
         update: () => install("1.0.1"),
       };
     });
@@ -12466,6 +12475,68 @@ describe("ClaudeAdapterV2 background wake turns", () => {
     yield* Queue.offer(harness.sdkMessages, result);
     yield* harness.awaitTerminal(1);
   });
+
+  // CronCreate and /loop jobs live only in the Claude process, which the SDK
+  // reports only through the Stop hook's session_crons.
+  it.effect("a pending session cron keeps the idle Claude session from being released", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeWakeHarness;
+      const now = yield* DateTime.now;
+      yield* harness.runtime.startTurn(
+        makeClaudeTestTurnInput({
+          threadId: harness.threadId,
+          providerThread: harness.providerThread,
+          now,
+          attemptId: RunAttemptId.make("attempt-claude-session-cron-1"),
+          text: "Run this at 00:13.",
+          attachments: [],
+        }),
+      );
+      const cron: SessionCronSummary = {
+        id: "35f28405",
+        schedule: "13 0 * * *",
+        recurring: false,
+        prompt: "Start the overnight task.",
+      };
+      yield* Effect.promise(() =>
+        Promise.all(
+          (harness.getOpenedOptions()?.hooks?.Stop ?? []).flatMap((matcher) =>
+            matcher.hooks.map((hook) =>
+              hook(
+                {
+                  hook_event_name: "Stop",
+                  session_id: WAKE_NATIVE_SESSION,
+                  transcript_path: "/tmp/transcript.jsonl",
+                  cwd: "/tmp",
+                  stop_hook_active: false,
+                  session_crons: [cron],
+                },
+                undefined,
+                { signal: new AbortController().signal },
+              ),
+            ),
+          ),
+        ),
+      );
+      yield* harness.offerAndWait(
+        makeResultFrame({ uuid: "00000000-0000-4000-8000-000000013439", result: "Scheduled." }),
+      );
+      yield* harness.awaitTerminal(1);
+      assert.isTrue(
+        yield* harness.hasPendingBackgroundWork,
+        "a session cron that has not fired must keep the session from being released",
+      );
+    }).pipe(
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
 
   const publishedRoster = (harness: Effect.Success<typeof makeWakeHarness>) =>
     providerThreadRosterEvents(harness.events).at(-1)?.providerThread.pendingBackgroundTasks ?? [];

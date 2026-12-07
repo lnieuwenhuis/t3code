@@ -390,8 +390,10 @@ const deleteThread = (thread: OrchestrationV2AppThread, now: DateTime.Utc) =>
 
 const contentRowCount = (threadId: ThreadId) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    Effect.forEach(ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES, (table) =>
-      sql<{ readonly count: number }>`
+    Effect.forEach(
+      [...ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES, "projection_thread_messages"],
+      (table) =>
+        sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM ${sql(table)} WHERE thread_id = ${threadId}
         `.pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     ),
@@ -534,6 +536,30 @@ it.effect("the maintenance pass purges threads deleted before purging existed", 
       WHERE stream_id = ${renamed.id} AND payload_json LIKE ${`%${renamed.title}%`}
     `;
     assert.equal(renamedLeaks[0]?.count, 0);
+
+    // The next sweep still finds a tombstone with only copied V1 content left.
+    const timestamp = DateTime.formatIso(now);
+    yield* sql`
+      INSERT INTO projection_threads (
+        thread_id, project_id, title, model_selection_json, created_at, updated_at, deleted_at
+      ) VALUES (
+        ${deleted.id}, ${deleted.projectId}, ${deleted.title}, ${JSON.stringify(modelSelection)},
+        ${timestamp}, ${timestamp}, ${timestamp}
+      )
+    `;
+    yield* sql`
+      INSERT INTO projection_thread_messages (
+        message_id, thread_id, role, text, is_streaming, created_at, updated_at
+      ) VALUES (
+        'legacy-message', ${deleted.id}, 'user', 'Legacy transcript', 0, ${timestamp}, ${timestamp}
+      )
+    `;
+    assert.equal((yield* maintenance.pruneEventStore()).purgedRowCount, 1);
+    assert.equal(yield* contentRowCount(deleted.id), 0);
+    assert.deepEqual(
+      yield* sql`SELECT title FROM projection_threads WHERE thread_id = ${deleted.id}`,
+      [{ title: ProjectionMaintenance.DELETED_THREAD_TITLE }],
+    );
     assert.equal((yield* maintenance.pruneEventStore()).purgedRowCount, 0);
   }).pipe(Effect.provide(layerTest)),
 );
