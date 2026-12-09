@@ -1,8 +1,10 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Run real Vite middleware with an isolated checkout and signing key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
+import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
+import { duplexPair } from "node:stream";
 
 import {
   DESKTOP_FRONTEND_HEADER,
@@ -41,41 +43,56 @@ it.each([
       plugins: [desktopFrontendPlugin(NodePath.join(temp.path, "keys"))],
       experimental: { bundledDev },
       optimizeDeps: { noDiscovery: true },
-      server: { host: "127.0.0.1", port: 0, watch: null },
+      server: { middlewareMode: true, ws: false, watch: null },
     });
-    let connection: Response | undefined;
+    const httpServer = NodeHttp.createServer(server.middlewares);
+    let connection: NodeHttp.IncomingMessage | undefined;
     try {
-      await server.listen();
-      const origin = server.resolvedUrls!.local[0]!;
       const request = async (path: string) => {
         const challenge = NodeCrypto.randomBytes(16).toString("hex");
-        const response = await fetch(new URL(path, origin), {
-          headers: { [DESKTOP_FRONTEND_HEADER]: challenge },
+        // Run the HTTP parser and Vite middleware without binding a port.
+        const [clientSocket, serverSocket] = duplexPair();
+        httpServer.emit("connection", serverSocket);
+        const response = await new Promise<NodeHttp.IncomingMessage>((resolve, reject) => {
+          NodeHttp.get(
+            {
+              path,
+              createConnection: () => clientSocket,
+              headers: { [DESKTOP_FRONTEND_HEADER]: challenge },
+            },
+            resolve,
+          ).on("error", reject);
         });
         return { response, challenge };
       };
       const watch = await request(DESKTOP_FRONTEND_WATCH_PATH);
       connection = watch.response;
-      const instance = connection.headers.get(DESKTOP_FRONTEND_HEADER)!;
+      const instance = connection.headersDistinct[DESKTOP_FRONTEND_HEADER]![0]!;
       const key = NodeCrypto.createPublicKey({
         format: "der",
         type: "spki",
-        key: Buffer.from(connection.headers.get(DESKTOP_FRONTEND_KEY)!, "base64url"),
+        key: Buffer.from(connection.headersDistinct[DESKTOP_FRONTEND_KEY]![0]!, "base64url"),
       });
       expect(key.asymmetricKeyType).toBe("ml-dsa-44");
-      const verify = (response: Response, proof: Uint8Array) => {
-        expect(response.status).toBe(200);
-        expect(response.headers.get(DESKTOP_FRONTEND_HEADER)).toBe(instance);
-        const signature = Buffer.from(response.headers.get(DESKTOP_FRONTEND_PROOF)!, "base64url");
+      const verify = (response: NodeHttp.IncomingMessage, proof: Uint8Array) => {
+        expect(response.statusCode).toBe(200);
+        expect(response.headersDistinct[DESKTOP_FRONTEND_HEADER]).toEqual([instance]);
+        const signature = Buffer.from(
+          response.headersDistinct[DESKTOP_FRONTEND_PROOF]![0]!,
+          "base64url",
+        );
         expect(NodeCrypto.verify(null, proof, key, signature)).toBe(true);
       };
       verify(connection, frontendProof(watch.challenge, instance));
       const load = async (path: string) => {
         const { response, challenge } = await request(path);
-        const body = Buffer.from(await response.arrayBuffer());
-        const type = response.headers.get("content-type") ?? "";
+        const body = Buffer.concat(await response.toArray());
+        const type = response.headers["content-type"] ?? "";
         const digest = NodeCrypto.createHash("sha256").update(body).digest("hex");
-        verify(response, frontendProof(challenge, instance, path, response.status, type, digest));
+        verify(
+          response,
+          frontendProof(challenge, instance, path, response.statusCode!, type, digest),
+        );
         return body;
       };
       expect((await load("/asset.bin?v=1")).equals(asset)).toBe(true);
@@ -85,7 +102,8 @@ it.each([
       expect(rewritten).toContain(`new URL("${target.href}")`);
       expect(rewritten).toContain("const directSocketHost = socketHost;");
     } finally {
-      await connection?.body?.cancel();
+      connection?.destroy();
+      httpServer.closeAllConnections();
       await server.close();
     }
   },

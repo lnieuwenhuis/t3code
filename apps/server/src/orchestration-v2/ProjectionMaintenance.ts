@@ -302,7 +302,7 @@ export const layer: Layer.Layer<ProjectionMaintenanceV2, never, SqlClient.SqlCli
     // every live thread that shows it is deleted too.
     const purgeableThreads = (deletedThreadId: ThreadId | undefined) =>
       sql<{
-        readonly thread_id: string;
+        readonly thread_id: ThreadId;
       }>`
       WITH RECURSIVE shown(thread_id) AS (
         SELECT thread_id FROM orchestration_v2_projection_threads WHERE deleted_at IS NULL
