@@ -49,6 +49,7 @@ import {
   readEnvironmentSupportsAutoSettleOptOut,
   readEnvironmentThreadRefs,
   readProject,
+  readProjects,
   readThreadShell,
   readThreadShells,
   waitForThreadShell,
@@ -623,6 +624,9 @@ export function useThreadActions() {
       const worktreePath = await resolveOrphanedWorktreePathForDelete({
         threads: candidates,
         threadId: threadRef.threadId,
+        projects: readProjects().filter(
+          (project) => project.environmentId === threadRef.environmentId,
+        ),
         fetchArchivedThreads: async () => {
           const snapshot = await archived();
           return (

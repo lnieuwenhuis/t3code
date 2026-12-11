@@ -1,10 +1,10 @@
-// @effect-diagnostics nodeBuiltinImport:off -- Run real Vite middleware with an isolated checkout and signing key.
+// oxlint-disable effecttsgo/node-builtin-import -- Run real Vite middleware with an isolated checkout and signing key.
 import * as NodeCrypto from "node:crypto";
 import * as NodeFSP from "node:fs/promises";
 import * as NodeHttp from "node:http";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
-import { duplexPair } from "node:stream";
+import * as NodeStream from "node:stream";
 
 import {
   DESKTOP_FRONTEND_HEADER,
@@ -51,7 +51,7 @@ it.each([
       const request = async (path: string) => {
         const challenge = NodeCrypto.randomBytes(16).toString("hex");
         // Run the HTTP parser and Vite middleware without binding a port.
-        const [clientSocket, serverSocket] = duplexPair();
+        const [clientSocket, serverSocket] = NodeStream.duplexPair();
         httpServer.emit("connection", serverSocket);
         const response = await new Promise<NodeHttp.IncomingMessage>((resolve, reject) => {
           NodeHttp.get(
