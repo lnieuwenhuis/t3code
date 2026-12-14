@@ -59,6 +59,10 @@ vi.mock("../lib/announce", () => ({ announce: vi.fn(), cancelAnnouncement: vi.fn
 vi.mock("../lib/archivedThreadsState", () => ({
   fetchArchivedThreadShells: async () => [],
   refreshArchivedThreadsForEnvironment: vi.fn(),
+  readArchivedThreadShell: () => null,
+  readArchivedThreadShells: () => [],
+  readArchivedProject: () => null,
+  readArchivedProjects: () => [],
 }));
 const threadShell = vi.hoisted(() => ({
   title: "Thread",
