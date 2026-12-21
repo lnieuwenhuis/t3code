@@ -534,6 +534,7 @@ export function useComposerPathSearch(target: ComposerPathSearchTarget) {
   return {
     // Entries from another checkout must not be offered while the new one is debounced.
     entries: isSameCheckout ? (shownData?.entries ?? []) : [],
+    truncated: isSameCheckout && (shownData?.truncated ?? false),
     error:
       !hasTarget || fileAccess.isPending
         ? null

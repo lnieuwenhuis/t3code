@@ -1026,7 +1026,7 @@ describe("AcpRegistryAdapter", () => {
           ],
         },
       ];
-      const stdio = (authorization: string, proxy: boolean) => [
+      const stdio = (authorization: string, exposure: "deferred" | "deferred-proxy") => [
         {
           name: "t3-code",
           command: selfInvocation.command,
@@ -1035,7 +1035,7 @@ describe("AcpRegistryAdapter", () => {
             { name: "ELECTRON_RUN_AS_NODE", value: "1" },
             { name: "T3_ACP_MCP_ENDPOINT", value: endpoint },
             { name: "T3_ACP_MCP_AUTHORIZATION", value: authorization },
-            ...(proxy ? [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: "deferred-proxy" }] : []),
+            { name: "T3_ACP_MCP_TOOL_EXPOSURE", value: exposure },
           ],
         },
       ];
@@ -1045,12 +1045,15 @@ describe("AcpRegistryAdapter", () => {
       assert.deepEqual(copilot.initial.acpMcpServers, [
         { type: "acp", name: "t3-code", serverId: "t3-code" },
       ]);
-      assert.deepEqual(copilot.initial.mcpServers, stdio("Bearer opened-token", false));
+      assert.deepEqual(copilot.initial.mcpServers, stdio("Bearer opened-token", "deferred"));
       assert.deepEqual(
         copilot.loadActivation?.httpMcpServers,
         http("Bearer rotated-token", "deferred"),
       );
-      assert.deepEqual(copilot.loadActivation?.mcpServers, stdio("Bearer rotated-token", false));
+      assert.deepEqual(
+        copilot.loadActivation?.mcpServers,
+        stdio("Bearer rotated-token", "deferred"),
+      );
       assert.equal(
         copilot.initial.processEnvironment?.T3CODE_THREAD_ID,
         "thread-acp-registry-mcp-transport",
@@ -1063,14 +1066,14 @@ describe("AcpRegistryAdapter", () => {
 
       const gemini = yield* inspectTransport({ agentId: "gemini" });
       assert.deepEqual(gemini.initial.httpMcpServers, []);
-      assert.deepEqual(gemini.initial.mcpServers, stdio("Bearer opened-token", true));
+      assert.deepEqual(gemini.initial.mcpServers, stdio("Bearer opened-token", "deferred-proxy"));
 
       const agy = yield* inspectTransport({
         source: "local",
         commandPath: "agy",
         commandArgs: ["acp"],
       });
-      assert.deepEqual(agy.initial.mcpServers, stdio("Bearer opened-token", true));
+      assert.deepEqual(agy.initial.mcpServers, stdio("Bearer opened-token", "deferred-proxy"));
 
       const cmdc = yield* inspectTransport({
         source: "local",
@@ -1078,7 +1081,7 @@ describe("AcpRegistryAdapter", () => {
         commandArgs: ["acp"],
       });
       assert.deepEqual(cmdc.initial.httpMcpServers, http("Bearer opened-token", "deferred-proxy"));
-      assert.deepEqual(cmdc.initial.mcpServers, stdio("Bearer opened-token", true));
+      assert.deepEqual(cmdc.initial.mcpServers, stdio("Bearer opened-token", "deferred-proxy"));
     }).pipe(Effect.provide(layerTest)),
   );
 
@@ -2409,7 +2412,7 @@ describe("AcpRegistryAdapter", () => {
           action: "accept",
           content: {
             question_1: "other",
-            question_1_other: `Plain text\n\nAttached image "shot.png": "${path.join(dir, "droid-shot.png")}"\nAttached file "spec.txt": "${path.join(dir, "droid-spec.txt")}"`,
+            question_1_other: `Plain text\n\nAttached image "shot.png": ${JSON.stringify(path.join(dir, "droid-shot.png"))}\nAttached file "spec.txt": ${JSON.stringify(path.join(dir, "droid-spec.txt"))}`,
             question_2: "other",
             question_2_other: "option_1\n\nAttached notes: keep this custom text",
           },

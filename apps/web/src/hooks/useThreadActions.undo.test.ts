@@ -61,6 +61,7 @@ vi.mock("../terminalUiStateStore", () => ({ useTerminalUiStateStore: () => vi.fn
 vi.mock("../uiStateStore", () => ({ useUiStateStore: () => vi.fn() }));
 vi.mock("../lib/announce", () => ({ announce: vi.fn(), cancelAnnouncement: vi.fn() }));
 vi.mock("../lib/archivedThreadsState", () => ({
+  fetchArchivedThreadShells: async () => [],
   refreshArchivedThreadsForEnvironment: vi.fn(),
   readArchivedThreadShell: () => null,
   readArchivedThreadShells: () => [],

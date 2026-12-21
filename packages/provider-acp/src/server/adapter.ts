@@ -1202,7 +1202,7 @@ interface AcpMcpContext {
   readonly processEnvironment?: NodeJS.ProcessEnv;
   readonly endpoint?: string;
   readonly authorization?: string;
-  /** Only proxy mode reaches the stdio and MCP-over-ACP bridges; Copilot lists every tool there. */
+  /** Only proxy mode reaches the MCP-over-ACP bridge; Copilot lists every tool there. */
   readonly bridgeToolExposure?: McpProviderSession.McpToolExposureMode;
 }
 
@@ -1350,9 +1350,9 @@ export function acpMcpContext(
           { name: "ELECTRON_RUN_AS_NODE", value: "1" },
           { name: "T3_ACP_MCP_ENDPOINT", value: session.endpoint },
           { name: "T3_ACP_MCP_AUTHORIZATION", value: session.authorizationHeader },
-          ...(bridgeToolExposure === undefined
+          ...(exposure === undefined
             ? []
-            : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: bridgeToolExposure }]),
+            : [{ name: "T3_ACP_MCP_TOOL_EXPOSURE", value: exposure }]),
         ],
       },
       ...bridgedUserServers,

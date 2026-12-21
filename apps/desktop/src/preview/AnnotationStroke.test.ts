@@ -45,20 +45,55 @@ const joinPaths = (paths: ReadonlyArray<string>): string =>
 
 describe("stroke geometry", () => {
   it("draws the same curve and bounds as a full rescan at every length", () => {
-    const points = Array.from({ length: STROKE_SEGMENTS_PER_PATH * 2 + 30 }, (_, index) => ({
+    const points = Array.from({ length: STROKE_SEGMENTS_PER_PATH * 5 + 5 }, (_, index) => ({
       x: index * 3 + ((index * 7) % 11),
       y: 200 + ((index * 13) % 29) - index,
     }));
     const geometry = startStroke(points[0]!);
     const closedPaths: string[] = [];
+    let longestRewrite = 0;
     for (let index = 1; index < points.length; index += 1) {
       const closedPath = addStrokePoint(geometry, points[index]!);
       if (closedPath !== null) closedPaths.push(closedPath);
       const drawn = points.slice(0, index + 1);
-      expect(joinPaths([...closedPaths, openStrokePath(geometry)])).toBe(fullPath(drawn));
+      const openPath = openStrokePath(geometry);
+      longestRewrite = Math.max(longestRewrite, openPath.length);
+      expect(joinPaths([...closedPaths, openPath])).toBe(fullPath(drawn));
       expect(strokeBounds(geometry, 4)).toEqual(fullBounds(drawn, 4));
     }
-    expect(closedPaths).toHaveLength(2);
+    expect(closedPaths).toHaveLength(5);
+    expect(longestRewrite).toBeLessThan(5_000);
+    expect(fullPath(points).length).toBeGreaterThan(longestRewrite * 2);
     expect(geometry.points).toEqual(points);
+  });
+
+  it("renders a single point as a dot", () => {
+    const geometry = startStroke({ x: 12, y: 34 });
+    expect(openStrokePath(geometry)).toBe("M 12 34 l 0.01 0.01");
+    expect(strokeBounds(geometry, 4)).toEqual({ x: 5, y: 27, width: 14, height: 14 });
+  });
+
+  it("appends in place so the stroke target sees every point", () => {
+    const geometry = startStroke({ x: 0, y: 0 });
+    const points = geometry.points;
+    expect(addStrokePoint(geometry, { x: 5, y: 5 })).toBeNull();
+    expect(geometry.points).toBe(points);
+    expect(points).toEqual([
+      { x: 0, y: 0 },
+      { x: 5, y: 5 },
+    ]);
+  });
+
+  it("keeps the rewritten path short for a stroke past the engine's argument limit", () => {
+    const geometry = startStroke({ x: 0, y: 0 });
+    let firstClosedPath: string | null = null;
+    for (let index = 1; index < 250_000; index += 1) {
+      const closedPath = addStrokePoint(geometry, { x: index % 800, y: index % 600 });
+      firstClosedPath ??= closedPath;
+    }
+    expect(firstClosedPath).toMatch(/^M 0 0 Q /);
+    expect(geometry.points).toHaveLength(250_000);
+    expect(strokeBounds(geometry, 4)).toEqual({ x: -7, y: -7, width: 813, height: 613 });
+    expect(openStrokePath(geometry).length).toBeLessThan(STROKE_SEGMENTS_PER_PATH * 40);
   });
 });

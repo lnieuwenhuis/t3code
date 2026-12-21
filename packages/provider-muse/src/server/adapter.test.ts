@@ -296,6 +296,67 @@ describe("MuseAdapter", () => {
     ),
   );
 
+  it.effect("skips an unreadable usage notification without ending the turn", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const { thread } = yield* openMuse(fake);
+      const { nativeId, turn } = yield* startTurn(thread, fake);
+      yield* fake.emit("session/tokenUsage", { turnId: nativeId, usage: "not usage" });
+      yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+      const terminal = yield* turn.awaitTerminal();
+      assert.strictEqual(terminal.status, "completed");
+      assert.strictEqual(fake.closeCount(), 0);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
+  it.effect("forwards Muse's account usage, which names no session, as limit windows", () =>
+    Effect.gen(function* () {
+      const fake = yield* makeMuse();
+      const updates: Array<ProviderUsageLimitsReport> = [];
+      const { thread } = yield* openMuse(fake, {
+        adapterOverrides: {
+          onUsageLimits: (update) => Effect.sync(() => void updates.push(update)),
+        },
+      });
+      const { nativeId, turn } = yield* startTurn(thread, fake);
+      // Captured from Muse 1.4.6 after a turn.
+      yield* fake.emitHostWide("usage/changed", {
+        window: { usedPercent: 4, windowDurationMins: 300, resetsAtMs: 1791853028000 },
+        weekly: { usedPercent: 1, resetsAtMs: 1792368000000 },
+        tier: "27681527378179523",
+        observedAtMs: 1791835116997,
+      });
+      yield* fake.emitHostWide("usage/changed", { window: "not usage" });
+      yield* fake.emit("turn/completed", { turnId: nativeId, terminal: "completed" });
+      const terminal = yield* turn.awaitTerminal();
+      assert.strictEqual(terminal.status, "completed");
+      assert.deepStrictEqual(updates, [
+        {
+          checkedAt: "2026-10-12T19:58:36.997Z",
+          authLabel: "27681527378179523",
+          windows: [
+            {
+              id: "session",
+              kind: "session",
+              label: "Session",
+              usedPercent: 4,
+              resetsAt: "2026-10-13T00:57:08.000Z",
+              windowDurationMins: 300,
+            },
+            {
+              id: "weekly",
+              kind: "weekly",
+              label: "Weekly",
+              usedPercent: 1,
+              resetsAt: "2026-10-19T00:00:00.000Z",
+              windowDurationMins: 10080,
+            },
+          ],
+        },
+      ]);
+    }).pipe(Effect.scoped, Effect.provide(MUSE_TEST_LAYER)),
+  );
+
   it.effect("stops at a Meta usage limit until every exhausted window resets", () =>
     Effect.gen(function* () {
       const fake = yield* makeMuse();
@@ -309,6 +370,11 @@ describe("MuseAdapter", () => {
         ...SUBSCRIPTION_USAGE,
         window: { ...SUBSCRIPTION_USAGE.window, usedPercent: 103 },
       });
+      // An invalid report must preserve both the last published limits and the reset time.
+      yield* fake.emitHostWide("usage/changed", {
+        ...SUBSCRIPTION_USAGE,
+        window: { ...SUBSCRIPTION_USAGE.window, usedPercent: 100, resetsAtMs: 1e16 },
+      });
       const first = yield* startTurn(thread, fake);
       yield* fake.emit("turn/completed", {
         turnId: first.nativeId,
@@ -317,6 +383,8 @@ describe("MuseAdapter", () => {
         error: { kind: "modelError", message: QUOTA_MESSAGE, retryable: false },
       });
       const terminal = yield* first.turn.awaitTerminal();
+      assert.strictEqual(reports.length, 1);
+      assert.strictEqual(reports[0]?.windows[0]?.resetsAt, "2026-10-08T13:19:17.000Z");
       assert.strictEqual(terminal.status, "failed");
       assert.strictEqual(terminal.threadDisposition, "reusable");
       assert.strictEqual(terminal.failure?.class, "usage_limit");

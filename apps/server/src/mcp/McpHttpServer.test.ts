@@ -1855,8 +1855,11 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       });
       const OptionalToolkit = Toolkit.make(
         tool("delegate_task", "Delegates a task."),
-        tool("preview_open", "Opens a browser preview."),
+        tool("t3_thread_launch", "Launches a thread."),
         tool("schedule_task", "Schedules a task."),
+        tool("html_render", "Renders HTML."),
+        tool("preview_open", "Opens a browser preview."),
+        tool("t3_project_list", "Lists projects."),
         oversizedTool,
         smallBudgetTool,
         disabledTool,
@@ -1905,6 +1908,9 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
               delegate_task: reads,
               preview_open: reads,
               schedule_task: reads,
+              t3_thread_launch: reads,
+              html_render: reads,
+              t3_project_list: reads,
               oversized_budget_tool: reads,
               small_budget_tool: reads,
               disabled_secret: reads,
@@ -1996,21 +2002,27 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       const deferring = yield* session(deferringToken, "deferred");
       const proxying = yield* session(proxyToken, "deferred-proxy");
       const other = yield* session(otherToken);
-      expect(yield* deferring.listed).toEqual(["delegate_task", "tool_search"]);
-      expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
-      expect(yield* other.listed).toEqual([
+      const directTools = ["delegate_task", "html_render", "schedule_task", "t3_thread_launch"];
+      const proxyTools = [...directTools, "tool_call", "tool_search"];
+      const allOptionalTools = [
         "delegate_task",
         "device_close",
         "device_list",
         "device_open",
         "device_screenshot",
+        "html_render",
         "oversized_budget_tool",
         "preview_open",
         "schedule_task",
         "small_budget_tool",
-      ]);
+        "t3_project_list",
+        "t3_thread_launch",
+      ];
+      expect(yield* deferring.listed).toEqual([...directTools, "tool_search"]);
+      expect(yield* proxying.listed).toEqual(proxyTools);
+      expect(yield* other.listed).toEqual(allOptionalTools);
       // Unlisted tools stay callable.
-      expect((yield* deferring.call("schedule_task", {})).result?.structuredContent).toEqual({
+      expect((yield* deferring.call("t3_project_list", {})).result?.structuredContent).toEqual({
         ok: true,
       });
 
@@ -2018,7 +2030,14 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       expect(
         (yield* deferring.call("tool_search", { query: "browser" })).result?.structuredContent,
       ).toEqual({ tools: [{ name: "preview_open", description: "Opens a browser preview." }] });
-      expect(yield* deferring.listed).toEqual(["delegate_task", "preview_open", "tool_search"]);
+      expect(yield* deferring.listed).toEqual([
+        "delegate_task",
+        "html_render",
+        "preview_open",
+        "schedule_task",
+        "t3_thread_launch",
+        "tool_search",
+      ]);
 
       // Proxy deferred mode (Antigravity): returns inputSchema, skips disabled tools and list_changed, keeps fixed list.
       const proxySearchRaw = yield* proxying.callRaw("tool_search", { query: "browser" });
@@ -2033,7 +2052,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
           },
         ],
       });
-      expect(yield* proxying.listed).toEqual(["delegate_task", "tool_call", "tool_search"]);
+      expect(yield* proxying.listed).toEqual(proxyTools);
 
       expect(
         (yield* proxying.call("tool_search", { query: "remind me tomorrow" })).result
@@ -2107,17 +2126,7 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       });
       expect(badArgs.result?.isError).toBe(true);
       expect(badArgs.result?.content?.[0]?.text).toContain("Expected inputSchema:");
-      expect(yield* other.listed).toEqual([
-        "delegate_task",
-        "device_close",
-        "device_list",
-        "device_open",
-        "device_screenshot",
-        "oversized_budget_tool",
-        "preview_open",
-        "schedule_task",
-        "small_budget_tool",
-      ]);
+      expect(yield* other.listed).toEqual(allOptionalTools);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

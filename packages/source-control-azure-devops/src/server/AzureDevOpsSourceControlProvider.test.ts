@@ -33,6 +33,56 @@ it("reads the signed-in Azure account and says when az is signed out", () => {
   assert.strictEqual(parseAuth(processOutput("\n")).status, "unknown");
 });
 
+function makeProvider(azure: Partial<AzureDevOpsCli.AzureDevOpsCli["Service"]>) {
+  return AzureDevOpsSourceControlProvider.make.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(AzureDevOpsCli.AzureDevOpsCli)(azure),
+        TestSourceControlHost.layer(),
+      ),
+    ),
+  );
+}
+
+it.effect("preserves Azure DevOps fork provenance in provider-neutral change requests", () =>
+  Effect.gen(function* () {
+    const provider = yield* makeProvider({
+      getPullRequest: () =>
+        Effect.succeed({
+          number: 43,
+          title: "Add Azure fork support",
+          url: "https://dev.azure.com/acme/target-project/_git/repo/pullrequest/43",
+          baseRefName: "main",
+          headRefName: "feature/from-fork",
+          state: "open",
+          updatedAt: Option.none(),
+          isCrossRepository: true,
+          headRepositoryNameWithOwner: "fork-project/repo-fork",
+        }),
+    });
+
+    const changeRequest = yield* provider.getChangeRequest({
+      cwd: "/repo",
+      reference: "43",
+    });
+
+    assert.deepStrictEqual(changeRequest, {
+      provider: SourceControlProviderKind.make("azure-devops"),
+      number: 43,
+      title: "Add Azure fork support",
+      url: "https://dev.azure.com/acme/target-project/_git/repo/pullrequest/43",
+      baseRefName: "main",
+      headRefName: "feature/from-fork",
+      state: "open",
+      closedAt: null,
+      mergedAt: null,
+      updatedAt: Option.none(),
+      isCrossRepository: true,
+      headRepositoryNameWithOwner: "fork-project/repo-fork",
+    });
+  }),
+);
+
 it.effect("names the remote's repository when reading the default branch", () => {
   const run = vi.fn<SourceControlHost.SourceControlHost["Service"]["process"]["run"]>(() =>
     Effect.succeed(

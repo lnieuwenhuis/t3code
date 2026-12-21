@@ -10,6 +10,7 @@ import {
   createArchivedThreadSnapshotsAtomFamily,
   makeArchivedThreadsEnvironmentKey,
 } from "@t3tools/client-runtime/state/threads";
+import { executeAtomQuery } from "@t3tools/client-runtime/state/runtime";
 import type { EnvironmentId, ScopedProjectRef, ScopedThreadRef } from "@t3tools/contracts";
 import { AsyncResult } from "effect/reactivity";
 
@@ -36,6 +37,26 @@ const archivedSnapshotsAtom = createArchivedThreadSnapshotsAtomFamily({
 
 export function refreshArchivedThreadsForEnvironment(environmentId: EnvironmentId): void {
   appAtomRegistry.refresh(archivedSnapshotAtom(environmentId));
+}
+
+const ARCHIVED_FETCH_TIMEOUT_MS = 5_000;
+
+/** Fetches fresh archived shells before checking worktree ownership. Cached
+    snapshots may omit a sibling archived on another client, so failures return
+    null and callers skip worktree cleanup while allowing thread deletion. */
+export async function fetchArchivedThreadShells(
+  environmentId: EnvironmentId,
+): Promise<ReadonlyArray<EnvironmentThreadShell> | null> {
+  const atom = archivedSnapshotAtom(environmentId);
+  const result = await executeAtomQuery(appAtomRegistry, atom, {
+    refresh: true,
+    timeoutMs: ARCHIVED_FETCH_TIMEOUT_MS,
+    reportDefect: false,
+    reportFailure: false,
+  });
+  return result._tag === "Success"
+    ? result.value.threads.map((thread) => presentThreadShell(environmentId, thread))
+    : null;
 }
 
 function readArchivedSnapshot(environmentId: EnvironmentId) {

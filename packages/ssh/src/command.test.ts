@@ -52,6 +52,44 @@ describe("ssh command", () => {
     }),
   );
 
+  it.effect("terminates SSH options before a user-controlled destination", () => {
+    let spawnedCommand: ChildProcess.Command | null = null;
+    const spawner = ChildProcessSpawner.make((command) => {
+      spawnedCommand = command;
+      return Effect.succeed(makeFailedProcess({ stdout: "", stderr: "Host lookup failed.\n" }));
+    });
+    const processLayer = Layer.mergeAll(
+      NodeServices.layer,
+      Layer.succeed(ChildProcessSpawner.ChildProcessSpawner, spawner),
+    );
+
+    return Effect.gen(function* () {
+      yield* runSshCommand(
+        {
+          alias: "-oProxyCommand=malicious-command",
+          hostname: "-oProxyCommand=malicious-command",
+          username: null,
+          port: null,
+        },
+        { remoteCommandArgs: ["sh", "-s"] },
+      ).pipe(Effect.flip);
+
+      assert.isNotNull(spawnedCommand);
+      if (spawnedCommand !== null && ChildProcess.isStandardCommand(spawnedCommand)) {
+        const separatorIndex = spawnedCommand.args.indexOf("--");
+        assert.isAtLeast(separatorIndex, 0);
+        assert.deepEqual(spawnedCommand.args.slice(separatorIndex), [
+          "--",
+          "-oProxyCommand=malicious-command",
+          "sh",
+          "-s",
+        ]);
+      } else {
+        assert.fail("Expected a standard SSH command.");
+      }
+    }).pipe(Effect.provide(processLayer));
+  });
+
   it.effect("passes an option-shaped alias to ssh as the destination", () => {
     const spawned: Array<ReadonlyArray<string>> = [];
     const spawner = ChildProcessSpawner.make((command) => {

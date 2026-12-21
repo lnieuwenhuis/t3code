@@ -1017,7 +1017,10 @@ const make = Effect.gen(function* () {
       readonly cwd: string;
       readonly context: SourceControlProviderContext;
     }) => sourceControlProviders.resolveHandle(input).pipe(Effect.map((handle) => handle.context));
-    type RemoteHost = { readonly kind: SourceControlProviderKind; readonly host: string | null };
+    type RemoteHost = {
+      readonly kind: SourceControlProviderKind;
+      readonly host: string | null;
+    };
     const resolveCandidate = ({ project, context }: Candidate) =>
       (context.provider.kind === "unknown"
         ? resolveContext({ cwd: project.workspaceRoot, context }).pipe(
@@ -3542,11 +3545,11 @@ const make = Effect.gen(function* () {
   let listingsEpoch = 0;
   let everyRefEpoch = 0;
   const refEpochs = new Map<string, number>();
-  let refEpochFloor = 0;
   const repoRefEpochs = new Map<string, number>();
   let repoRefEpochFloor = 0;
   const repoEpochs = new Map<string, number>();
   let repoEpochFloor = 0;
+  const detailEpochs = new Map<string, number>();
   const projectEpochs = new Map<ProjectId, number>();
   let projectEpochFloor = 0;
   const REF_EPOCH_CAPACITY = 2_048;
@@ -3583,16 +3586,17 @@ const make = Effect.gen(function* () {
       repo === null ? 0 : (repoEpochs.get(repo) ?? repoEpochFloor),
     );
   };
-  const refEpoch = (ref: PullRequestRef) => {
+  const diffEpoch = (ref: PullRequestRef) => {
     const scope = refScope(ref);
     const repoRef = repoRefScope(ref);
     return Math.max(
       everyRefEpoch,
       mergedEpochs.get(scope) ?? currentProjectOrRepoEpoch(ref),
-      refEpochs.get(scope) ?? refEpochFloor,
+      mapEpoch(refEpochs, ref),
       repoRef === null ? 0 : (repoRefEpochs.get(repoRef) ?? repoRefEpochFloor),
     );
   };
+  const refEpoch = (ref: PullRequestRef) => Math.max(diffEpoch(ref), mapEpoch(detailEpochs, ref));
   const noteMerged = (ref: PullRequestRef) => {
     const scope = refScope(ref);
     if (mergedEpochs.has(scope)) return;
@@ -3602,9 +3606,9 @@ const make = Effect.gen(function* () {
     }
     mergedEpochs.set(scope, currentProjectOrRepoEpoch(ref));
   };
-  const refCacheKey = (ref: CredentialRef) =>
+  const refCacheKey = (ref: CredentialRef, epoch = refEpoch(ref)) =>
     JSON.stringify([
-      refEpoch(ref),
+      epoch,
       ref.projectId,
       ref.host?.toLowerCase() ?? null,
       ref.repository.toLowerCase(),
@@ -3638,18 +3642,12 @@ const make = Effect.gen(function* () {
       if (oldest !== undefined) recentStats.delete(oldest);
     }
   };
-  const bumpEpoch = (
-    epochs: Map<string, number>,
-    ref: PullRequestRef,
-    onEvict?: (evicted: number) => void,
-  ): number => {
+  const bumpEpoch = (epochs: Map<string, number>, ref: PullRequestRef): number => {
     const scope = refScope(ref);
     epochs.delete(scope);
     if (epochs.size >= REF_EPOCH_CAPACITY) {
       const oldest = epochs.keys().next().value;
       if (oldest !== undefined) {
-        const evicted = epochs.get(oldest);
-        if (evicted !== undefined) onEvict?.(evicted);
         epochs.delete(oldest);
       }
     }
@@ -3657,10 +3655,15 @@ const make = Effect.gen(function* () {
     epochs.set(scope, next);
     return next;
   };
-  const bumpSingleRefEpoch = (ref: PullRequestRef): number =>
-    bumpEpoch(refEpochs, ref, (evicted) => {
-      refEpochFloor = Math.max(refEpochFloor, evicted);
-    });
+  // Reserve epochs on reads so evicted entries cannot reuse stale cache keys.
+  const mapEpoch = (epochs: Map<string, number>, ref: PullRequestRef) => {
+    const scope = refScope(ref);
+    const epoch = epochs.get(scope) ?? bumpEpoch(epochs, ref);
+    epochs.delete(scope);
+    epochs.set(scope, epoch);
+    return epoch;
+  };
+  const bumpSingleRefEpoch = (ref: PullRequestRef): number => bumpEpoch(refEpochs, ref);
   const setMonotonicBoundedEpoch = <K>(
     epochs: Map<K, number>,
     key: K,
@@ -3709,7 +3712,7 @@ const make = Effect.gen(function* () {
     });
   };
   const filesViewedEpochs = new Map<string, number>();
-  const filesViewedEpoch = (ref: PullRequestRef) => filesViewedEpochs.get(refScope(ref)) ?? 0;
+  const filesViewedEpoch = (ref: PullRequestRef) => mapEpoch(filesViewedEpochs, ref);
   const bumpFilesViewedEpoch = (ref: PullRequestRef) => bumpEpoch(filesViewedEpochs, ref);
 
   const fileRevisionEpochs = new Map<string, number>();
@@ -3721,8 +3724,7 @@ const make = Effect.gen(function* () {
     toPullRequestError,
     runFork,
     refEpoch,
-    fileRevisionsEpoch: (ref) =>
-      `${everyFileRevisionEpoch}:${fileRevisionEpochs.get(refScope(ref)) ?? 0}`,
+    fileRevisionsEpoch: (ref) => `${everyFileRevisionEpoch}:${mapEpoch(fileRevisionEpochs, ref)}`,
   });
 
   const filtersOfKey = (
@@ -4281,7 +4283,7 @@ const make = Effect.gen(function* () {
           // Keep the loader's epoch and read time if a refresh occurs during the provider read.
           // One withheld file is not the page's file list.
           if (path === null) {
-            diffFiles.record(JSON.stringify([reference, cursor, commit]), value, observedAt);
+            diffFiles.record(key, value, observedAt);
           }
           return Effect.void;
         }),
@@ -4299,6 +4301,7 @@ const make = Effect.gen(function* () {
       },
     },
   );
+  const lastGoodDiffRevision = makeLastGoodRead<string>(DIFF_CACHE_CAPACITY);
   // Diffs expire only when their keys are reread; push-dependent keys leave closed pages' patches retained.
   let diffSweepPending = false;
   // Fork in service context atomically with the flag to avoid stranded flags and retained caller requests.
@@ -4320,13 +4323,21 @@ const make = Effect.gen(function* () {
     }),
   );
   const readDiff = (input: PullRequestDiffInput) => {
+    const epoch = diffEpoch(input);
+    const revisionKey = refCacheKey(input, epoch);
+    const observedRevision = lastGoodSummary.peek(refCacheKey(input))?.updatedAt;
+    // Detail invalidation must not erase the revision identifying held diff pages while
+    // the fresh metadata is pending or fails. Full invalidation changes this key's epoch.
+    const revision = observedRevision ?? lastGoodDiffRevision.peek(revisionKey) ?? null;
+    const rememberRevision =
+      input.commit === undefined && observedRevision !== undefined
+        ? lastGoodDiffRevision.record(revisionKey, observedRevision)
+        : Effect.void;
     const key = JSON.stringify([
-      refCacheKey(input),
+      revisionKey,
       input.cursor ?? null,
       input.commit ?? null,
-      input.commit === undefined
-        ? (lastGoodSummary.peek(refCacheKey(input))?.updatedAt ?? null)
-        : null,
+      input.commit === undefined ? revision : null,
       input.path ?? null,
     ]);
     const evictDiffs = Cache.entries(diffCache).pipe(
@@ -4338,7 +4349,8 @@ const make = Effect.gen(function* () {
       ),
       Effect.uninterruptible,
     );
-    const read = Cache.get(diffCache, key).pipe(
+    const read = rememberRevision.pipe(
+      Effect.andThen(Cache.get(diffCache, key)),
       Effect.ensuring(evictDiffs),
       Effect.ensuring(Effect.sync(armDiffSweep)),
     );
@@ -4691,11 +4703,15 @@ const make = Effect.gen(function* () {
         Effect.flatMap(({ project, ref }) =>
           forgetProviderReads({ repository: ref.repository, number: ref.number }).pipe(
             Effect.andThen(
-              invalidateRefAndEmit(ref, "invalidate", {
-                emit: options?.notifyReaders === true,
-                project,
-                inputRef: reference,
-              }),
+              input.scope === "detail"
+                ? readCache
+                    .invalidate(refScope(ref))
+                    .pipe(Effect.andThen(Effect.sync(() => bumpEpoch(detailEpochs, ref))))
+                : invalidateRefAndEmit(ref, "invalidate", {
+                    emit: options?.notifyReaders === true,
+                    project,
+                    inputRef: reference,
+                  }),
             ),
           ),
         ),
@@ -5053,8 +5069,7 @@ const make = Effect.gen(function* () {
     >();
     const ttlMs = Duration.toMillis(DIFF_CACHE_TTL);
     const fileKey = (oldPath: string, newPath: string) => JSON.stringify([oldPath, newPath]);
-    const sliceKey = (input: PullRequestDiffInput) =>
-      JSON.stringify([refCacheKey(input), input.cursor ?? null, input.commit ?? null]);
+    const sliceKey = (input: PullRequestDiffInput) => readDiff(input).key;
     const recordPaths = (key: string, slice: ProviderDiffFilePaths, at: number) => {
       const entry = {
         at,

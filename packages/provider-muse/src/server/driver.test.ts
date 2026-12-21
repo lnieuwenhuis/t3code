@@ -146,8 +146,12 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
           config: { ...MuseDriver.defaultConfig(), binaryPath: process.execPath },
         });
         yield* Stream.take(instance.snapshot.streamChanges, 1).pipe(Stream.runDrain);
-        expect((yield* instance.snapshot.getSnapshot).status).toBe("ready");
-        expect((yield* instance.snapshot.getSnapshot).usageLimits).toBeUndefined();
+        const initial = yield* instance.snapshot.getSnapshot;
+        expect(initial.status).toBe("ready");
+        expect(initial.usageLimits).toMatchObject({
+          unavailable: { reason: "probeFailed" },
+          windows: [],
+        });
         const policy = ProviderAdapter.ProviderAdapterRuntimePolicy.make({
           runtimeMode: "full-access",
           interactionMode: "default",
@@ -203,7 +207,12 @@ it.layer(layerTest)("MuseDriver usage", (it) => {
         yield* publish(1, reading(1791447762610, 70, "tier-2"));
         const latest = yield* instance.snapshot.getSnapshot;
         expect(latest.usageLimits?.unavailable).toBeUndefined();
-        expect(latest.usageLimits?.windows.map((window) => window.usedPercent)).toEqual([70, 50]);
+        expect(
+          latest.usageLimits?.windows.map((window) => [window.id, window.usedPercent]),
+        ).toEqual([
+          ["session", 70],
+          ["weekly", 50],
+        ]);
         expect(latest.auth.label).toBe("tier-2");
         yield* publish(0, reading(1791447761610, 10, "tier-1"));
         expect((yield* instance.snapshot.getSnapshot).usageLimits).toEqual(latest.usageLimits);

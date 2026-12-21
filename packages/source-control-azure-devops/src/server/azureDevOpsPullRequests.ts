@@ -8,7 +8,12 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
-import { GitRefName, PositiveInt, TrimmedNonEmptyString } from "@t3tools/contracts";
+import {
+  GitRefName,
+  PositiveInt,
+  trimAsciiWhitespace,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 
 export interface NormalizedAzureDevOpsPullRequestRecord {
@@ -24,7 +29,19 @@ export interface NormalizedAzureDevOpsPullRequestRecord {
   readonly closedAt?: string | null;
   readonly mergedAt?: string | null;
   readonly updatedAt: Option.Option<DateTime.Utc>;
+  readonly headRepositoryNameWithOwner?: string;
 }
+
+const AzureDevOpsRepositoryIdentitySchema = Schema.Struct({
+  name: Schema.optional(Schema.NullOr(Schema.String)),
+  project: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        name: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
 
 const AzureDevOpsPullRequestSchema = Schema.Struct({
   pullRequestId: PositiveInt,
@@ -32,14 +49,17 @@ const AzureDevOpsPullRequestSchema = Schema.Struct({
   url: Schema.optional(Schema.String),
   repository: Schema.optional(
     Schema.Struct({
-      name: Schema.optional(Schema.String),
+      ...AzureDevOpsRepositoryIdentitySchema.fields,
       webUrl: Schema.optional(Schema.String),
-      project: Schema.optional(
-        Schema.Struct({
-          name: Schema.optional(Schema.String),
-        }),
-      ),
     }),
+  ),
+  forkSource: Schema.optional(
+    Schema.NullOr(
+      Schema.Struct({
+        name: Schema.optional(Schema.NullOr(Schema.String)),
+        repository: Schema.optional(Schema.NullOr(AzureDevOpsRepositoryIdentitySchema)),
+      }),
+    ),
   ),
   sourceRefName: GitRefName,
   targetRefName: GitRefName,
@@ -49,8 +69,6 @@ const AzureDevOpsPullRequestSchema = Schema.Struct({
   ),
   status: Schema.String,
   isDraft: Schema.optional(Schema.Boolean),
-  /** `az` prints `null` for a pull request from the same repo. */
-  forkSource: Schema.optional(Schema.Unknown),
   creationDate: Schema.optional(Schema.OptionFromNullOr(Schema.DateTimeUtcFromString)),
   closedDate: Schema.optional(Schema.OptionFromNullOr(Schema.DateTimeUtcFromString)),
   _links: Schema.optional(
@@ -155,6 +173,13 @@ function normalizeAzureDevOpsPullRequestUrl(raw: typeof AzureDevOpsPullRequestSc
 function normalizeAzureDevOpsPullRequestRecord(
   raw: typeof AzureDevOpsPullRequestSchema.Type,
 ): NormalizedAzureDevOpsPullRequestRecord {
+  const forkSource = raw.forkSource ?? undefined;
+  const forkRefName = trimAsciiWhitespace(forkSource?.name ?? "");
+  const forkProjectName = trimOptionalString(forkSource?.repository?.project?.name);
+  const forkRepositoryName = trimOptionalString(forkSource?.repository?.name);
+  const headRepositoryNameWithOwner =
+    forkProjectName && forkRepositoryName ? `${forkProjectName}/${forkRepositoryName}` : null;
+
   const state = normalizeAzureDevOpsPullRequestState(raw.status);
   const headSha = trimOptionalString(raw.lastMergeSourceCommit?.commitId);
   const terminalAt = Option.match(raw.closedDate ?? Option.none(), {
@@ -166,16 +191,17 @@ function normalizeAzureDevOpsPullRequestRecord(
     title: raw.title,
     url: normalizeAzureDevOpsPullRequestUrl(raw),
     baseRefName: normalizeRefName(raw.targetRefName),
-    headRefName: normalizeRefName(raw.sourceRefName),
+    headRefName: normalizeRefName(forkRefName || raw.sourceRefName),
     ...(headSha ? { headSha } : {}),
     state,
     ...(raw.isDraft === true ? { isDraft: true } : {}),
-    isCrossRepository: raw.forkSource != null,
     closedAt: state === "closed" ? terminalAt : null,
     mergedAt: state === "merged" ? terminalAt : null,
     updatedAt: (raw.closedDate ?? Option.none()).pipe(
       Option.orElse(() => raw.creationDate ?? Option.none()),
     ),
+    isCrossRepository: forkSource !== undefined,
+    ...(headRepositoryNameWithOwner ? { headRepositoryNameWithOwner } : {}),
   };
 }
 

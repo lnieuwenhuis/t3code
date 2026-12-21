@@ -1,6 +1,9 @@
-import * as DateTime from "effect/DateTime";
-import { clampPercent } from "@t3tools/provider-core/server/usageLimits";
 import type { ProviderUsageLimitsReport } from "@t3tools/provider-core/server/snapshot";
+import {
+  clampPercent,
+  makeUnavailableUsageLimits,
+} from "@t3tools/provider-core/server/usageLimits";
+import * as DateTime from "effect/DateTime";
 
 import { LATEST_DATE_MS, type MuseSubscriptionUsage } from "./protocol.ts";
 
@@ -32,6 +35,19 @@ export function museUsageToLimits(usage: MuseSubscriptionUsage): ProviderUsageLi
     ...(tier ? { authLabel: tier } : {}),
   };
 }
+
+/**
+ * What a status check publishes. Muse only learns its quota from a model
+ * response inside a running host, so a fresh probe host always reads nothing.
+ * `probeFailed` keeps the bars a turn already reported; before the first turn
+ * the Limits view shows this message instead of a bar.
+ */
+export const museUsageLimitsBeforeTurn = (checkedAt: string) =>
+  makeUnavailableUsageLimits({
+    checkedAt,
+    reason: "probeFailed",
+    message: "Muse Code reports its limits during a turn. Send it a message to see them.",
+  });
 
 /** Credential proxies may omit error.quota from 429 refusals; inspect text too. */
 export function isMuseUsageLimitFailure(message: string | undefined): boolean {

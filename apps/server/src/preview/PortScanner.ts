@@ -1,3 +1,8 @@
+/**
+ * Relies only on `lsof -F pcn` field output (or `/proc/net/tcp{,6}` without lsof). Only T3
+ * terminal listeners and configured URLs are probed, so binary RPC listeners never get HTTP;
+ * a port is published only after a bounded probe finds HTML or a redirect to it.
+ */
 import {
   CONFIGURED_LOCAL_SERVER_URLS_MAX_ITEMS,
   PREVIEW_URL_MAX_LENGTH,

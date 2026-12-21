@@ -1576,6 +1576,101 @@ describe("ClaudeAdapter approvals, permissions, settings restrictions & plan mod
     });
   });
 
+  it("attributes a bypass ask to the user's ask rule when one matched", () => {
+    const presentation = ClaudeAdapter.claudeApprovalPresentation({
+      permissionMode: "bypassPermissions",
+      prompt: "Claude wants to run git push",
+      callbackOptions: {
+        matchedAskRule: { source: "userSettings", toolName: "Bash", ruleContent: "git push:*" },
+      },
+    });
+    assert.deepEqual(presentation, { fullAccessOverride: "ask_rule" });
+  });
+
+  it("auto-approves Claude safety checks only when enabled in bypass mode without policy or user-input overrides", () => {
+    const baseOptions = {
+      signal: new AbortController().signal,
+      toolUseID: "tool-1",
+      requestId: "req-1",
+    };
+    assert.isTrue(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "bypassPermissions",
+        safetyReason: "This call's input holds your account email address.",
+        callbackOptions: baseOptions,
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: false,
+        permissionMode: "bypassPermissions",
+        safetyReason: "This call's input holds your account email address.",
+        callbackOptions: baseOptions,
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "default",
+        safetyReason: "This call's input holds your account email address.",
+        callbackOptions: baseOptions,
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "bypassPermissions",
+        safetyReason: "",
+        callbackOptions: {
+          ...baseOptions,
+          matchedAskRule: { source: "userSettings", toolName: "Bash", ruleContent: "git push:*" },
+        },
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "bypassPermissions",
+        safetyReason: "Your organization requires approval for this tool.",
+        callbackOptions: baseOptions,
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "bypassPermissions",
+        safetyReason: "",
+        callbackOptions: { ...baseOptions, decisionReasonCode: "org_ask_ceiling" } as never,
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "bypassPermissions",
+        safetyReason: "",
+        callbackOptions: { ...baseOptions, serverPolicyAskOnly: true } as never,
+      }),
+    );
+    assert.isFalse(
+      ClaudeAdapter.claudeFullAccessApprovesSafetyCheck({
+        enabled: true,
+        permissionMode: "bypassPermissions",
+        safetyReason: "",
+        callbackOptions: { ...baseOptions, requiresUserInteraction: true } as never,
+      }),
+    );
+  });
+
+  it("adds nothing to ordinary approvals outside full access", () => {
+    const presentation = ClaudeAdapter.claudeApprovalPresentation({
+      permissionMode: "default",
+      prompt: "Run make?",
+      callbackOptions: { decisionReason: "Run make?" },
+    });
+    assert.deepEqual(presentation, {});
+  });
+
   // regression: #15892 #27854 explicit refusals stay user_reject and preserve user feedback
   it("keeps explicit user refusals as user_reject and scopes session permission updates", () => {
     const plain = ClaudeAdapter.permissionResultFromDecision({
@@ -2900,6 +2995,9 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const configDir = yield* fileSystem.makeTempDirectoryScoped({ prefix: "t3-claude-root-" });
+      const workspace = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-claude-moved-workspace-",
+      });
       const sourceCursor = "aaaaaaaa-0000-4000-8000-000000000002";
       const projectDir = NodePath.join(configDir, "projects", "-old-workspace");
       yield* fileSystem.makeDirectory(projectDir, { recursive: true });
@@ -2940,6 +3038,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       );
       const h = yield* makeClaudeHarness({
         environment: { CLAUDE_CONFIG_DIR: configDir },
+        runtimePolicy: { cwd: workspace },
         query: { onForkSession: realRunner.forkSession },
       });
       const now = yield* DateTime.now;
@@ -2993,7 +3092,7 @@ describe("ClaudeAdapter attachments, native fork & background compaction", () =>
       });
       assert.equal(h.claude.latestOptions()?.resume, forkedSessionId);
       assert.isUndefined(h.claude.latestOptions()?.sessionId);
-      assert.equal(h.claude.latestOptions()?.cwd, NodePath.resolve("/workspace"));
+      assert.equal(h.claude.latestOptions()?.cwd, workspace);
     }).pipe(Effect.provide(layerAdapterTest)),
   );
 
@@ -4398,13 +4497,19 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
   it.effect("restarts after a Claude Code binary update only when the model changes", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
+      // Directory junctions exercise realpath changes without Windows symlink privileges.
+      const isWindows = yield* HostProcess.isWindows;
       const root = yield* fileSystem.makeTempDirectoryScoped({ prefix: "claude-program-" });
-      const link = NodePath.join(root, "claude");
+      const link = NodePath.join(root, "current");
+      const executableName = isWindows ? "claude.exe" : "claude";
       const install = (version: string) => {
-        const file = NodePath.join(root, version);
-        NodeFS.writeFileSync(file, "#!/bin/sh\n", { mode: 0o755 });
+        const directory = NodePath.join(root, version);
+        NodeFS.mkdirSync(directory);
+        NodeFS.writeFileSync(NodePath.join(directory, executableName), "#!/bin/sh\n", {
+          mode: 0o755,
+        });
         NodeFS.rmSync(link, { force: true });
-        NodeFS.symlinkSync(file, link);
+        NodeFS.symlinkSync(directory, link, isWindows ? "junction" : "dir");
       };
       install("1.0.0");
 
@@ -4414,7 +4519,7 @@ describe("ClaudeAdapter skills, steering & model/selection updates", () => {
       };
       const sonnet: ModelSelection = { ...opus, model: "claude-sonnet-4-6" };
       const h = yield* makeClaudeHarness({
-        settings: { ...DEFAULT_CLAUDE_SETTINGS, binaryPath: link },
+        settings: { ...DEFAULT_CLAUDE_SETTINGS, binaryPath: NodePath.join(link, executableName) },
         modelSelection: opus,
       });
       yield* h.startTurn("One", { modelSelection: opus });

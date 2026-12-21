@@ -7,6 +7,7 @@ import * as Schema from "effect/Schema";
 
 import { missingDatabaseError } from "./databaseMigrationHead.ts";
 import { checkDatabaseFile } from "./Migrations.ts";
+import { reconcileForkV1Snapshot } from "./reconcileForkV1Snapshot.ts";
 
 export class V2DatabaseImportError extends Schema.TaggedError<V2DatabaseImportError>()(
   "V2DatabaseImportError",
@@ -95,6 +96,10 @@ export const initializeV2Database = Effect.fn("initializeV2Database")(function* 
       );
       // Interruption waits for the worker to exit before the scope removes its directory.
       return Effect.promise(() => worker.terminate());
+    });
+    yield* Effect.try({
+      try: () => reconcileForkV1Snapshot(snapshotPath),
+      catch: (cause) => new V2DatabaseImportError({ sourcePath, destinationPath, cause }),
     });
     // Check the exact snapshot before it can become the permanent V2 database.
     yield* checkDatabaseFile(snapshotPath);

@@ -92,6 +92,9 @@ function toChangeRequest(summary: NormalizedAzureDevOpsPullRequestRecord): Chang
     mergedAt: summary.mergedAt ?? null,
     updatedAt: summary.updatedAt,
     isCrossRepository: summary.isCrossRepository,
+    ...(summary.headRepositoryNameWithOwner
+      ? { headRepositoryNameWithOwner: summary.headRepositoryNameWithOwner }
+      : {}),
   };
 }
 

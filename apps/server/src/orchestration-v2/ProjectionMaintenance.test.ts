@@ -444,8 +444,10 @@ const deleteThread = (thread: OrchestrationV2AppThread, now: DateTime.Utc) =>
 
 const contentRowCount = (threadId: ThreadId) =>
   Effect.flatMap(SqlClient.SqlClient, (sql) =>
-    Effect.forEach(ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES, (table) =>
-      sql<{ readonly count: number }>`
+    Effect.forEach(
+      [...ProjectionMaintenance.DELETED_THREAD_CONTENT_TABLES, "projection_thread_messages"],
+      (table) =>
+        sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM ${sql(table)} WHERE thread_id = ${threadId}
         `.pipe(Effect.map((rows) => rows[0]?.count ?? 0)),
     ),

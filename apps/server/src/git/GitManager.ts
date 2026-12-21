@@ -343,6 +343,7 @@ const SETTLED_PR_LOOKUP_RECHECK_INTERVAL = Duration.minutes(15);
 const PR_THREAD_CONTEXT_BYTES = 16_000;
 const NO_THREAD_CONTEXT = { history: undefined, producedBy: undefined };
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
+const isGitManagerError = Schema.is(GitManagerError);
 
 /**
  * Throttled lookups fail fast, so a flat failure TTL would retry faster than a healthy
@@ -1468,36 +1469,49 @@ export const make = Effect.gen(function* () {
       const repositoryNameWithOwner = resolveHeadRepositoryNameWithOwner(pullRequest) ?? "";
 
       if (repositoryNameWithOwner.length === 0) {
-        yield* fetchChangeRequestHeadIntoBranch(cwd, pullRequest, localBranch).pipe(
-          // Fall back to a branch fetch only for an open PR in the primary remote's repository.
-          // A host can resolve a PR number from another repository, so verify the repository first.
-          // Closed PR branches may have moved past the head recorded at closure.
-          Effect.catch((cause) =>
-            pullRequest.isCrossRepository === true || pullRequest.state !== "open"
-              ? Effect.fail(cause)
-              : Effect.gen(function* () {
-                  const remoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
-                  const remoteUrl = yield* readRemoteUrl(cwd, remoteName);
-                  const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
-                  if (
-                    remoteUrl === null ||
-                    pullRequestKey === null ||
-                    sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
-                      sourceControlDefinitions.canonicalRepositoryKey(
-                        sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
-                      )
-                  ) {
-                    return yield* cause;
-                  }
-                  yield* gitCore.fetchRemoteBranch({
-                    cwd,
-                    remoteName,
-                    remoteBranch: pullRequest.headBranch,
-                    localBranch,
-                  });
-                }),
-          ),
+        const refFailure = yield* fetchChangeRequestHeadIntoBranch(
+          cwd,
+          pullRequest,
+          localBranch,
+        ).pipe(
+          Effect.as(null),
+          Effect.catch((cause) => Effect.succeed(cause)),
         );
+        if (refFailure === null) return;
+
+        // A branch fallback is safe only for an open change request in the primary repository.
+        if (pullRequest.isCrossRepository === true) {
+          return yield* isGitManagerError(refFailure)
+            ? new GitManagerError({
+                operation: "materializePullRequestHeadBranch",
+                cwd,
+                detail:
+                  "This host publishes no ref for the change request head, and the repository it was opened from could not be resolved.",
+                cause: refFailure,
+              })
+            : refFailure;
+        }
+
+        const primaryRemoteName = yield* gitCore.resolvePrimaryRemoteName(cwd);
+        const remoteUrl = yield* readRemoteUrl(cwd, primaryRemoteName);
+        const pullRequestKey = pullRequestRepositoryKey(pullRequest.url);
+        if (
+          pullRequest.state !== "open" ||
+          remoteUrl === null ||
+          pullRequestKey === null ||
+          sourceControlDefinitions.canonicalRepositoryKey(pullRequestKey) !==
+            sourceControlDefinitions.canonicalRepositoryKey(
+              sourceControlDefinitions.repositoryKeyFromRemote(remoteUrl),
+            )
+        ) {
+          return yield* refFailure;
+        }
+        yield* gitCore.fetchRemoteBranch({
+          cwd,
+          remoteName: primaryRemoteName,
+          remoteBranch: pullRequest.headBranch,
+          localBranch,
+        });
         return;
       }
 
@@ -1526,28 +1540,46 @@ export const make = Effect.gen(function* () {
     cwd: string,
     pullRequest: ResolvedPullRequest & PullRequestHeadRemoteInfo,
     localBranch = pullRequest.headBranch,
-  ) =>
-    materializePullRequestHeadBranchBase(cwd, pullRequest, localBranch).pipe(
+  ) => {
+    const materializationError = (cause: unknown) =>
+      new GitPullRequestMaterializationError({
+        cwd,
+        pullRequestNumber: pullRequest.number,
+        headRepository: resolveHeadRepositoryNameWithOwner(pullRequest),
+        headBranch: pullRequest.headBranch,
+        localBranch,
+        cause,
+      });
+
+    return materializePullRequestHeadBranchBase(cwd, pullRequest, localBranch).pipe(
       Effect.catch((primaryCause) =>
-        fetchChangeRequestHeadIntoBranch(cwd, pullRequest, localBranch).pipe(
-          Effect.mapError(
-            (fallbackCause) =>
-              new GitPullRequestMaterializationError({
-                cwd,
-                pullRequestNumber: pullRequest.number,
-                headRepository: resolveHeadRepositoryNameWithOwner(pullRequest),
-                headBranch: pullRequest.headBranch,
-                localBranch,
-                cause: new AggregateError(
-                  [primaryCause, fallbackCause],
-                  `Repository-head and pull-request-ref fetches both failed for pull request #${pullRequest.number}.`,
-                  { cause: primaryCause },
-                ),
-              }),
-          ),
-        ),
+        resolveHeadRepositoryNameWithOwner(pullRequest) === null
+          ? // Without a distinct source repository, the primary attempt already tried the host ref.
+            // Preserve deliberate GitManagerError explanations for unresolvable heads.
+            Effect.fail(
+              isGitManagerError(primaryCause) ? primaryCause : materializationError(primaryCause),
+            )
+          : changeRequestHeadRef(cwd, pullRequest).pipe(
+              Effect.mapError(() => materializationError(primaryCause)),
+              Effect.flatMap((head) =>
+                gitCore
+                  .fetchRefIntoBranch({ cwd, ...head, branch: localBranch })
+                  .pipe(
+                    Effect.mapError((fallbackCause) =>
+                      materializationError(
+                        new AggregateError(
+                          [primaryCause, fallbackCause],
+                          `Repository-head and pull-request-ref fetches both failed for pull request #${pullRequest.number}.`,
+                          { cause: primaryCause },
+                        ),
+                      ),
+                    ),
+                  ),
+              ),
+            ),
       ),
     );
+  };
 
   // A closed or merged pull request's source branch can move on without it, so its branch starts
   // at the commit the host recorded, not at a tip. The host's head ref carries that commit until
@@ -2114,7 +2146,10 @@ export const make = Effect.gen(function* () {
   const targetsRemote = Effect.fn("targetsRemote")(function* (
     cwd: string,
     remoteName: string,
-    remote: { readonly remoteUrl: string | null; readonly repositoryNameWithOwner: string | null },
+    remote: {
+      readonly remoteUrl: string | null;
+      readonly repositoryNameWithOwner: string | null;
+    },
   ) {
     const provider =
       remote.remoteUrl === null ? null : sourceControlDefinitions.recognizeRemote(remote.remoteUrl);
@@ -4380,7 +4415,6 @@ export const make = Effect.gen(function* () {
         reference: normalizedReference,
       });
       const pullRequest = toResolvedPullRequest(pullRequestSummary);
-
       if (input.mode === "local") {
         yield* ensureNoTrackedChanges(input.cwd, pullRequest.number);
         yield* provider.checkoutChangeRequest({

@@ -133,16 +133,16 @@ const LATE_DEFAULT_KEYBINDINGS: ReadonlyArray<{
   // Saved configs keep the old Cmd+Shift+3/4 defaults, which macOS takes for screenshots; they
   // would also outrank the new Mac rule as the shortcut the Usage page shows.
   {
-    id: "usage.period.month:mod+alt+3",
-    match: { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
-    add: defaultKeybinding("usage.period.month", "mod+alt+3"),
-    replaceWith: defaultKeybinding("usage.period.month", "mod+shift+3"),
+    id: "usage.period.day:mod+alt+3",
+    match: { key: "mod+shift+3", command: "usage.period.day", when: "usagePageOpen" },
+    add: defaultKeybinding("usage.period.day", "mod+alt+3"),
+    replaceWith: defaultKeybinding("usage.period.day", "mod+shift+3"),
   },
   {
-    id: "usage.period.quarter:mod+alt+4",
-    match: { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
-    add: defaultKeybinding("usage.period.quarter", "mod+alt+4"),
-    replaceWith: defaultKeybinding("usage.period.quarter", "mod+shift+4"),
+    id: "usage.period.week:mod+alt+4",
+    match: { key: "mod+shift+4", command: "usage.period.week", when: "usagePageOpen" },
+    add: defaultKeybinding("usage.period.week", "mod+alt+4"),
+    replaceWith: defaultKeybinding("usage.period.week", "mod+shift+4"),
   },
 ];
 

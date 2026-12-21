@@ -878,6 +878,15 @@ function codexRuntimeModeTurnDefaults(runtimeMode: RuntimeMode): {
   }
 }
 
+// An explicit approval or sandbox override stays authoritative over default Full access.
+function usesCodexFullAccessDefaults(policy: ProviderAdapter.ProviderAdapterRuntimePolicy) {
+  return (
+    policy.runtimeMode === "full-access" &&
+    policy.approvalPolicy === undefined &&
+    policy.sandboxPolicy === undefined
+  );
+}
+
 const codexTurnPermissions = Effect.fnUntraced(function* (
   runtimePolicy: ProviderAdapter.ProviderAdapterRuntimePolicy,
 ) {
@@ -2415,6 +2424,10 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
 ) {
   const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const autoApproveSafetyChecksEnabled = serverSettings.getSettings.pipe(
+    Effect.map((settings) => settings.autoApproveFullAccessSafetyChecks),
+    Effect.orElseSucceed(() => false),
+  );
   // The elicitation handler shows T3 Code's own requests and passes on the person's answer to each.
   yield* mcpSessions.showsApprovalRequests(adapterOptions.instanceId);
   const gatewaySignInRequired = (threadId: ThreadId, server: string) =>
@@ -7107,14 +7120,14 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 payload,
               );
             }
-            // T3's Full access policy is granular, under which Codex still asks before commands it
-            // deems dangerous. Managed-network asks enforce the user's allowlist, so they still ask.
+            // Under granular Full access, Codex still asks before commands it deems dangerous.
+            // Terminal input and managed-network prompts remain with the user.
             if (
-              context.input.runtimePolicy.runtimeMode === "full-access" &&
-              context.input.runtimePolicy.approvalPolicy === undefined &&
-              context.input.runtimePolicy.sandboxPolicy === undefined &&
-              payload.networkApprovalContext == null &&
-              (payload.proposedNetworkPolicyAmendments ?? []).length === 0
+              usesCodexFullAccessDefaults(context.input.runtimePolicy) &&
+              (payload.kind ?? "command") === "command" &&
+              (payload.networkApprovalContext ?? null) === null &&
+              (payload.proposedNetworkPolicyAmendments ?? []).length === 0 &&
+              (yield* autoApproveSafetyChecksEnabled)
             ) {
               return {
                 decision: "accept",
@@ -7189,6 +7202,16 @@ export const makeCodexAdapter = Effect.fn("makeCodexAdapter")(function* (
                 `No active Codex turn context for file change approval turn ${payload.turnId}.`,
                 payload,
               );
+            }
+            // A grant root requests session-wide folder writes, which stays with the user.
+            if (
+              usesCodexFullAccessDefaults(context.input.runtimePolicy) &&
+              (payload.grantRoot ?? null) === null &&
+              (yield* autoApproveSafetyChecksEnabled)
+            ) {
+              return {
+                decision: "accept",
+              } satisfies CodexSchema.FileChangeRequestApprovalResponse;
             }
             const allowance = sessionAllowance(payload.threadId, context);
             if (allowance.has("file-change")) {

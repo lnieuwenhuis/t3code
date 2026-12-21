@@ -293,8 +293,8 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
     Effect.gen(function* () {
       const { keybindingsConfigPath } = yield* ServerConfig.ServerConfig;
       yield* writeKeybindingsConfig(keybindingsConfigPath, [
-        { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen" },
-        { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen" },
+        { key: "mod+shift+3", command: "usage.period.day", when: "usagePageOpen" },
+        { key: "mod+shift+4", command: "usage.period.week", when: "usagePageOpen" },
       ]);
 
       const keybindings = yield* Keybindings.Keybindings;
@@ -302,14 +302,13 @@ it.layer(NodeServices.layer)("keybindings", (it) => {
 
       const persisted = yield* readKeybindingsConfig(keybindingsConfigPath);
       const usageRules = persisted.filter(
-        (entry) =>
-          entry.command === "usage.period.month" || entry.command === "usage.period.quarter",
+        (entry) => entry.command === "usage.period.day" || entry.command === "usage.period.week",
       );
       assert.deepEqual(usageRules, [
-        { key: "mod+alt+3", command: "usage.period.month", when: "usagePageOpen && isMac" },
-        { key: "mod+alt+4", command: "usage.period.quarter", when: "usagePageOpen && isMac" },
-        { key: "mod+shift+3", command: "usage.period.month", when: "usagePageOpen && !isMac" },
-        { key: "mod+shift+4", command: "usage.period.quarter", when: "usagePageOpen && !isMac" },
+        { key: "mod+alt+3", command: "usage.period.day", when: "usagePageOpen && isMac" },
+        { key: "mod+alt+4", command: "usage.period.week", when: "usagePageOpen && isMac" },
+        { key: "mod+shift+3", command: "usage.period.day", when: "usagePageOpen && !isMac" },
+        { key: "mod+shift+4", command: "usage.period.week", when: "usagePageOpen && !isMac" },
       ]);
     }).pipe(Effect.provide(layerKeybindings())),
   );

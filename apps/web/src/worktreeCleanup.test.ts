@@ -3,7 +3,11 @@ import { describe, expect, it } from "vite-plus/test";
 
 import { DEFAULT_INTERACTION_MODE, DEFAULT_RUNTIME_MODE, type Thread } from "./types";
 import { makeThreadFixture } from "./test-fixtures";
-import { getOrphanedWorktreePathForThread } from "./worktreeCleanup";
+import {
+  formatWorktreePathForDisplay,
+  getOrphanedWorktreePathForThread,
+  resolveOrphanedWorktreePathForDelete,
+} from "./worktreeCleanup";
 
 const localEnvironmentId = EnvironmentId.make("environment-local");
 
@@ -109,5 +113,109 @@ describe("getOrphanedWorktreePathForThread", () => {
     ];
     const result = getOrphanedWorktreePathForThread(threads, ThreadId.make("thread-1"));
     expect(result).toBe("/tmp/repo/worktrees/feature-a");
+  });
+});
+
+describe("resolveOrphanedWorktreePathForDelete", () => {
+  it("is not orphaned when an archived sibling is still linked (t3code#9085)", async () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("thread-1"),
+        worktreePath: "/tmp/repo/worktrees/feature-a",
+      }),
+    ];
+    const archivedSibling = makeThread({
+      id: ThreadId.make("thread-2"),
+      worktreePath: "/tmp/repo/worktrees/feature-a",
+      archivedAt: "2026-02-14T00:00:00.000Z",
+    });
+    const result = await resolveOrphanedWorktreePathForDelete({
+      threads,
+      threadId: ThreadId.make("thread-1"),
+      fetchArchivedThreads: async () => [archivedSibling],
+    });
+    expect(result).toBeNull();
+  });
+
+  it("is orphaned when no archived sibling links to the worktree", async () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("thread-1"),
+        worktreePath: "/tmp/repo/worktrees/feature-a",
+      }),
+    ];
+    const result = await resolveOrphanedWorktreePathForDelete({
+      threads,
+      threadId: ThreadId.make("thread-1"),
+      fetchArchivedThreads: async () => [],
+    });
+    expect(result).toBe("/tmp/repo/worktrees/feature-a");
+  });
+
+  it("does not authorize worktree cleanup when archived siblings cannot be checked", async () => {
+    const threads = [
+      makeThread({
+        id: ThreadId.make("thread-1"),
+        worktreePath: "/tmp/repo/worktrees/feature-a",
+      }),
+    ];
+    const result = await resolveOrphanedWorktreePathForDelete({
+      threads,
+      threadId: ThreadId.make("thread-1"),
+      fetchArchivedThreads: async () => null,
+    });
+    expect(result).toBeNull();
+  });
+
+  it("keeps a registered project inside the worktree even without archived threads", async () => {
+    const threadId = ThreadId.make("thread-1");
+    const result = await resolveOrphanedWorktreePathForDelete({
+      threads: [makeThread({ id: threadId, worktreePath: "/tmp/repo/worktrees/feature-a" })],
+      threadId,
+      projects: [{ workspaceRoot: "/tmp/repo/worktrees/feature-a/packages/app" }],
+      fetchArchivedThreads: async () => [],
+    });
+    expect(result).toBeNull();
+  });
+
+  it("skips the archived fetch entirely when the thread has no worktree", async () => {
+    const threads = [makeThread({ id: ThreadId.make("thread-1"), worktreePath: null })];
+    let fetchCalled = false;
+    const result = await resolveOrphanedWorktreePathForDelete({
+      threads,
+      threadId: ThreadId.make("thread-1"),
+      fetchArchivedThreads: async () => {
+        fetchCalled = true;
+        return [];
+      },
+    });
+    expect(result).toBeNull();
+    expect(fetchCalled).toBe(false);
+  });
+});
+
+describe("formatWorktreePathForDisplay", () => {
+  it("shows only the last path segment for unix-like paths", () => {
+    const result = formatWorktreePathForDisplay(
+      "/Users/julius/.t3/worktrees/t3code-mvp/t3code-4e609bb8",
+    );
+    expect(result).toBe("t3code-4e609bb8");
+  });
+
+  it("normalizes windows separators before selecting the final segment", () => {
+    const result = formatWorktreePathForDisplay(
+      "C:\\Users\\julius\\.t3\\worktrees\\t3code-mvp\\t3code-4e609bb8",
+    );
+    expect(result).toBe("t3code-4e609bb8");
+  });
+
+  it("uses the final segment even when outside ~/.t3/worktrees", () => {
+    const result = formatWorktreePathForDisplay("/tmp/custom-worktrees/my-worktree");
+    expect(result).toBe("my-worktree");
+  });
+
+  it("ignores trailing slashes", () => {
+    const result = formatWorktreePathForDisplay("/tmp/custom-worktrees/my-worktree/");
+    expect(result).toBe("my-worktree");
   });
 });

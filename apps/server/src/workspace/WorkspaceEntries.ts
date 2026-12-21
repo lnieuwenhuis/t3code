@@ -1,6 +1,7 @@
 // oxlint-disable effecttsgo/node-builtin-import -- listing needs Dirents from readdir and Promise-based stat/realpath inside async scans
 import * as NodeFSP from "node:fs/promises";
 
+import * as Cache from "effect/Cache";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
@@ -26,8 +27,15 @@ import type {
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { isExplicitRelativePath, isNetworkPath, isWindowsAbsolutePath } from "@t3tools/shared/path";
-import { PATH_QUERY_PREFIX_PATTERN } from "@t3tools/shared/searchRanking";
+import {
+  insertRankedSearchResult,
+  PATH_QUERY_PREFIX_PATTERN,
+  scoreQueryMatch,
+  type RankedSearchResult,
+} from "@t3tools/shared/searchRanking";
 
+import { isWorkspaceImagePreviewPath } from "@t3tools/shared/filePreview";
+import { resolveClaudeRespectGitignore } from "../provider/claudeSettings.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as VcsProcess from "../vcs/VcsProcess.ts";
 import * as WorkspacePaths from "./WorkspacePaths.ts";
@@ -192,6 +200,73 @@ export const make = Effect.gen(function* () {
   };
   const vcsProcess = yield* VcsProcess.VcsProcess;
 
+  // fff does not expose gitignore configuration. Keep the Claude opt-out on
+  // the bounded filesystem path used by the fork's composer search.
+  const settingsCache = yield* Cache.makeWith(resolveClaudeRespectGitignore, {
+    capacity: 4,
+    timeToLive: () => "5 seconds",
+  });
+  const unfilteredIndexCache = yield* Cache.makeWith(
+    Effect.fn("WorkspaceEntries.scanUnfiltered")(function* (cwd: string) {
+      const excluded = new Set([
+        ".git",
+        ".convex",
+        "node_modules",
+        ".next",
+        ".turbo",
+        "dist",
+        "build",
+        "out",
+        ".cache",
+      ]);
+      const pending = [""];
+      const entries: ProjectEntry[] = [];
+      while (pending.length > 0 && entries.length < 25_000) {
+        const batch = pending.splice(0, 32);
+        const directories = yield* Effect.forEach(
+          batch,
+          (relativePath) =>
+            Effect.tryPromise({
+              try: () => NodeFSP.readdir(path.join(cwd, relativePath), { withFileTypes: true }),
+              catch: (cause) =>
+                new WorkspaceEntriesReadDirectoryError({
+                  cwd,
+                  partialPath: relativePath,
+                  parentPath: path.join(cwd, relativePath),
+                  cause,
+                }),
+            }).pipe(
+              Effect.catchIf(
+                (error) =>
+                  ["EACCES", "EPERM", "ENOENT"].includes(
+                    (error.cause as NodeJS.ErrnoException)?.code ?? "",
+                  ),
+                () => Effect.succeed([]),
+              ),
+              Effect.map((children) => ({ relativePath, children })),
+            ),
+          { concurrency: 32 },
+        );
+        for (const { relativePath, children } of directories) {
+          for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+            if (
+              child.name === ".git" ||
+              (child.isDirectory() && excluded.has(child.name)) ||
+              (!child.isDirectory() && !child.isFile())
+            )
+              continue;
+            const entryPath = relativePath ? `${relativePath}/${child.name}` : child.name;
+            entries.push({ path: entryPath, kind: child.isDirectory() ? "directory" : "file" });
+            if (child.isDirectory()) pending.push(entryPath);
+            if (entries.length >= 25_000) break;
+          }
+          if (entries.length >= 25_000) break;
+        }
+      }
+      return { entries, truncated: entries.length >= 25_000 };
+    }),
+    { capacity: 4, timeToLive: () => "15 seconds" },
+  );
   // Git uses `cwd/.git` once it holds HEAD, objects and refs. `worktree list` then lists cwd
   // itself plus registrations under `.git/worktrees`, so with neither that nor a `commondir`
   // redirect there is no nested worktree. Anything unusual falls back to asking Git, whose
@@ -264,6 +339,8 @@ export const make = Effect.gen(function* () {
       const normalizedCwd = yield* normalizeWorkspaceRoot(cwd).pipe(
         Effect.orElseSucceed(() => cwd),
       );
+      yield* Cache.invalidate(settingsCache, normalizedCwd);
+      yield* Cache.invalidate(unfilteredIndexCache, normalizedCwd);
       for (const variant of WorkspaceSearchIndex.WORKSPACE_SEARCH_INDEX_VARIANTS) {
         const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, variant);
         if (!(yield* RcMap.has(workspaceSearchIndexes.rcMap, indexKey))) {
@@ -381,6 +458,53 @@ export const make = Effect.gen(function* () {
     function* (input) {
       const normalizedCwd = yield* normalizeWorkspaceRoot(input.cwd);
       const normalizedQuery = input.query.trim().replace(PATH_QUERY_PREFIX_PATTERN, "");
+      if (!(yield* Cache.get(settingsCache, normalizedCwd))) {
+        const index = yield* Cache.get(unfilteredIndexCache, normalizedCwd);
+        const query = normalizedQuery.toLowerCase();
+        const ranked: RankedSearchResult<ProjectEntry>[] = [];
+        let matches = 0;
+        for (const entry of index.entries) {
+          if (
+            (!input.imageOnly && input.kind && entry.kind !== input.kind) ||
+            (input.imageOnly && (entry.kind !== "file" || !isWorkspaceImagePreviewPath(entry.path)))
+          )
+            continue;
+          const normalizedPath = entry.path.toLowerCase();
+          const scores = query
+            ? [
+                scoreQueryMatch({
+                  value: normalizedPath.slice(normalizedPath.lastIndexOf("/") + 1),
+                  query,
+                  exactBase: 0,
+                  prefixBase: 2,
+                  includesBase: 5,
+                  fuzzyBase: 100,
+                }),
+                scoreQueryMatch({
+                  value: normalizedPath,
+                  query,
+                  exactBase: 1,
+                  prefixBase: 3,
+                  boundaryBase: 4,
+                  includesBase: 6,
+                  fuzzyBase: 200,
+                  boundaryMarkers: ["/"],
+                }),
+              ].filter((score): score is number => score !== null)
+            : [entry.kind === "directory" ? 0 : 1];
+          if (scores.length === 0) continue;
+          matches += 1;
+          insertRankedSearchResult(
+            ranked,
+            { item: entry, score: Math.min(...scores), tieBreaker: entry.path },
+            input.limit,
+          );
+        }
+        return {
+          entries: ranked.map(({ item }) => item),
+          truncated: index.truncated || matches > input.limit,
+        };
+      }
       const indexKey = WorkspaceSearchIndex.workspaceSearchIndexKey(normalizedCwd, "paths");
       markSearched(indexKey, yield* Clock.currentTimeMillis);
       const result = yield* Effect.gen(function* () {

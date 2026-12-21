@@ -23,7 +23,8 @@ import {
   formatPercent,
   formatTokens,
   formatUsd,
-  makeWindow,
+  makeUsageWindow,
+  type UsageWindowId,
 } from "@t3tools/shared/usageFormat";
 import {
   formatUsageContractMismatch,
@@ -82,26 +83,45 @@ const VIEW_OPTIONS = [
 
 const WINDOW_OPTIONS = [
   {
-    value: 1,
+    value: "5h",
+    label: msg({ context: "short label for the past 5 hours" })`5h`,
+    accessibilityLabel: msg("Past 5 hours"),
+  },
+  {
+    value: "12h",
+    label: msg({ context: "short label for the past 12 hours" })`12h`,
+    accessibilityLabel: msg("Past 12 hours"),
+  },
+  {
+    value: "24h",
     label: msg({ context: "short label for the past 24 hours" })`24h`,
     accessibilityLabel: msg("Past 24 hours"),
   },
   {
-    value: 7,
+    value: "7d",
     label: msg({ context: "short label for the past 7 days" })`7d`,
     accessibilityLabel: msg("Past 7 days"),
   },
   {
-    value: 30,
+    value: "30d",
     label: msg({ context: "short label for the past 30 days" })`30d`,
     accessibilityLabel: msg("Past 30 days"),
   },
   {
-    value: 90,
+    value: "90d",
     label: msg({ context: "short label for the past 90 days" })`90d`,
     accessibilityLabel: msg("Past 90 days"),
   },
-] as const;
+  {
+    value: "180d",
+    label: msg({ context: "short label for the past 180 days" })`180d`,
+    accessibilityLabel: msg("Past 180 days"),
+  },
+] as const satisfies readonly {
+  readonly value: UsageWindowId;
+  readonly label: string | Msg;
+  readonly accessibilityLabel: string;
+}[];
 
 const CHART_HEIGHT = 156;
 const WIDE_CHART_HEIGHT = 260;
@@ -155,12 +175,15 @@ function UsageScreen(props: {
   // A workspace pane knows its width in the render that resizes it; measuring lags a frame.
   const width = useWorkspaceSettledContentWidth() ?? measuredWidth;
   const wide = width >= WIDE_WIDTH;
-  const [windowSelection, setWindowSelection] = useState(() => ({
-    days: 30,
-    window: makeWindow(30),
+  const [windowSelection, setWindowSelection] = useState<{
+    readonly id: UsageWindowId;
+    readonly window: ReturnType<typeof makeUsageWindow>;
+  }>(() => ({
+    id: "30d",
+    window: makeUsageWindow("30d"),
   }));
-  const { days: windowDays, window } = windowSelection;
-  const isPast24Hours = windowDays === 1;
+  const { id: windowId, window } = windowSelection;
+  const isHourly = window.resolution === "hour";
   const [selectedEnvironmentIds, setSelectedEnvironmentIds] =
     useState<ReadonlySet<EnvironmentId> | null>(null);
   const [hiddenProviders, setHiddenProviders] = useState<ReadonlySet<UsageProviderKind>>(
@@ -194,10 +217,10 @@ function UsageScreen(props: {
 
   const days = enumerateDays(window.sinceDay, window.untilDay);
   const chartDays =
-    isPast24Hours && window.sinceTime !== undefined && window.untilTime !== undefined
+    isHourly && window.sinceTime !== undefined && window.untilTime !== undefined
       ? enumerateHourStarts(window.sinceTime, window.untilTime)
       : days;
-  const chartTotals: readonly DailyTotals[] = isPast24Hours
+  const chartTotals: readonly DailyTotals[] = isHourly
     ? merged.hourly.map((hour) => ({
         day: hour.hourStart,
         costUsd: hour.costUsd,
@@ -218,22 +241,22 @@ function UsageScreen(props: {
     },
     m,
   );
-  const selectWindow = (days: number) => {
+  const selectWindow = (id: UsageWindowId) => {
     setWindowSelection({
-      days,
-      window: makeWindow(days, undefined, days === 1 ? "hour" : "day"),
+      id,
+      window: makeUsageWindow(id),
     });
   };
   const refreshWindow = () => {
     if (refreshingRef.current) return;
-    const nextWindow = makeWindow(windowDays, undefined, isPast24Hours ? "hour" : "day");
+    const nextWindow = makeUsageWindow(windowId);
     if (
       nextWindow.sinceDay !== window.sinceDay ||
       nextWindow.untilDay !== window.untilDay ||
       nextWindow.sinceTime !== window.sinceTime ||
       nextWindow.untilTime !== window.untilTime
     ) {
-      setWindowSelection({ days: windowDays, window: nextWindow });
+      setWindowSelection({ id: windowId, window: nextWindow });
     }
     refreshingRef.current = true;
     setRefreshingUsage(true);
@@ -250,7 +273,7 @@ function UsageScreen(props: {
     metric,
     sinceDay: window.sinceDay,
     untilDay: window.untilDay,
-    isPast24Hours,
+    isHourly,
     timeZone: window.timeZone,
   };
 
@@ -325,10 +348,10 @@ function UsageScreen(props: {
                 ) : (
                   <SegmentedControl
                     options={windowOptions}
-                    selected={windowDays}
+                    selected={windowId}
                     onSelect={selectWindow}
                     size="compact"
-                    className="flex-1"
+                    className="flex-[2]"
                   />
                 )}
                 <SegmentedControl
@@ -367,7 +390,7 @@ function UsageScreen(props: {
                   {wide ? null : (
                     <SegmentedControl
                       options={windowOptions}
-                      selected={windowDays}
+                      selected={windowId}
                       onSelect={selectWindow}
                       size="compact"
                     />
@@ -432,7 +455,7 @@ function UsageScreen(props: {
                                 height={WIDE_CHART_HEIGHT}
                                 fill
                                 title={
-                                  isPast24Hours
+                                  isHourly
                                     ? metric === "cost"
                                       ? gt`Hourly cost`
                                       : gt`Hourly processed tokens`
@@ -448,7 +471,7 @@ function UsageScreen(props: {
                         )}
                         <TotalsSection
                           merged={merged}
-                          isPast24Hours={isPast24Hours}
+                          isHourly={isHourly}
                           columns={width >= 900 ? 6 : wide ? 3 : 2}
                         />
                         <BreakdownSection merged={merged} metric={metric} wide={wide} />
@@ -523,7 +546,7 @@ function ChartCard(props: {
   readonly metric: UsageChartMetric;
   readonly sinceDay: string;
   readonly untilDay: string;
-  readonly isPast24Hours: boolean;
+  readonly isHourly: boolean;
   readonly timeZone: string;
   readonly height: number;
   /** Replaces the summary when it sits beside the chart. */
@@ -571,12 +594,12 @@ function ChartCard(props: {
 
       <View className="flex-row items-center justify-between">
         <Text className="text-xs text-foreground-tertiary">
-          {props.isPast24Hours
+          {props.isHourly
             ? usageAxisHourLabel(props.days[0] ?? "", locale, props.timeZone)
             : usageAxisDayLabel(props.sinceDay, locale)}
         </Text>
         <Text className="text-xs text-foreground-tertiary">
-          {props.isPast24Hours
+          {props.isHourly
             ? usageAxisHourLabel(props.days[props.days.length - 1] ?? "", locale, props.timeZone)
             : usageAxisDayLabel(props.untilDay, locale)}
         </Text>
@@ -731,14 +754,14 @@ function UsageRows({
 
 function TotalsSection(props: {
   readonly merged: MergedUsage;
-  readonly isPast24Hours: boolean;
+  readonly isHourly: boolean;
   readonly columns: number;
 }) {
   const { merged } = props;
   const gt = useGT();
   const m = useMessages();
   const locale = useFormattingLocale();
-  const activePeriods = (props.isPast24Hours ? merged.hourly : merged.daily).filter(
+  const activePeriods = (props.isHourly ? merged.hourly : merged.daily).filter(
     (period) => period.totalTokens > 0,
   ).length;
   const periodAverage = activePeriods === 0 ? 0 : merged.totalTokens / activePeriods;
@@ -754,7 +777,7 @@ function TotalsSection(props: {
           label={gt`Processed tokens`}
           value={formatTokens(merged.totalTokens, locale)}
           detail={
-            props.isPast24Hours
+            props.isHourly
               ? gt`${{ tokens: formatTokens(periodAverage, locale) }} per active hour`
               : gt`${{ tokens: formatTokens(periodAverage, locale) }} per active day`
           }

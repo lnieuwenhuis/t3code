@@ -94,6 +94,7 @@ import { useMobileProjectGroupingSettings } from "../../state/project-grouping";
 import {
   resolveNewTaskDraftWorkspace,
   resolveNewTaskBranchWorktreePath,
+  resolveNewTaskBranchAfterModeChange,
   resolveNewTaskLocalWorkspaceSelection,
 } from "./new-task-context-presentation";
 import {
@@ -737,7 +738,10 @@ export function NewTaskFlowProvider(
     updateComposerDraftSettings(selectedProjectDraftKey, {
       workspaceSelection: {
         mode,
-        branch: mode === "local" ? localSelection.branch : selectedBranchName,
+        branch:
+          mode === "local"
+            ? localSelection.branch
+            : resolveNewTaskBranchAfterModeChange(workspaceMode, mode, selectedBranchName),
         worktreePath: mode === "local" ? localSelection.worktreePath : selectedWorktreePath,
         ...(draftStartFromOrigin !== undefined ? { startFromOrigin: draftStartFromOrigin } : {}),
         ...(draftRepositories !== undefined ? { repositories: draftRepositories } : {}),

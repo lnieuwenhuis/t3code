@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   fillNewTaskWorkspaceBranch,
   filterNewTaskBranches,
+  resolveNewTaskBranchAfterModeChange,
+  resolveNewTaskBranchLabel,
   resolveNewTaskBranchWorktreePath,
   resolveNewTaskWorkspaceSelection,
 } from "./new-task-context-presentation";
@@ -26,6 +28,99 @@ describe("resolveNewTaskBranchWorktreePath", () => {
         branchWorktreePath: "/repo/.t3/worktrees/feature",
       }),
     ).toBeNull();
+  });
+});
+
+describe("resolveNewTaskBranchLabel", () => {
+  it("identifies a deferred PR checkout independently of the origin default", () => {
+    expect(
+      resolveNewTaskBranchLabel({
+        branchName: "fork/feature",
+        startFromOrigin: true,
+        workspaceMode: "worktree",
+        pullRequestReference: "https://github.com/acme/repo/pull/123",
+      }),
+    ).toBe("From PR #123");
+  });
+  it("shows the checked-out branch without a base-ref prefix", () => {
+    expect(
+      resolveNewTaskBranchLabel({
+        branchName: "feature/mobile",
+        startFromOrigin: true,
+        workspaceMode: "local",
+      }),
+    ).toBe("feature/mobile");
+  });
+
+  it("labels a local worktree base with From", () => {
+    expect(
+      resolveNewTaskBranchLabel({
+        branchName: "main",
+        startFromOrigin: false,
+        workspaceMode: "worktree",
+      }),
+    ).toBe("From main");
+  });
+
+  it("labels a worktree base whose remote is resolved by the server", () => {
+    expect(
+      resolveNewTaskBranchLabel({
+        branchName: "main",
+        startFromOrigin: true,
+        workspaceMode: "worktree",
+      }),
+    ).toBe("From main (remote)");
+  });
+
+  it("prompts when no branch is available", () => {
+    expect(
+      resolveNewTaskBranchLabel({
+        branchName: null,
+        startFromOrigin: true,
+        workspaceMode: "worktree",
+      }),
+    ).toBe("Choose branch");
+  });
+});
+
+describe("filterNewTaskBranches", () => {
+  const branches = [
+    { name: "main", isRemote: false },
+    { name: "Feature/Login-Page", isRemote: false },
+    { name: "origin/fix/remote-only", isRemote: true },
+  ];
+  const search = (query: string) =>
+    filterNewTaskBranches(branches, query).map((branch) => branch.name);
+
+  it("ignores case in both the query and the branch name", () => {
+    expect(search("feature/login")).toEqual(["Feature/Login-Page"]);
+    expect(search("MAIN")).toEqual(["main"]);
+  });
+
+  it("keeps remote-only branches searchable", () => {
+    expect(search("remote-only")).toEqual(["origin/fix/remote-only"]);
+  });
+
+  it("matches a typed space against the dash a branch name uses", () => {
+    expect(search("  login page ")).toEqual(["Feature/Login-Page"]);
+  });
+});
+
+describe("resolveNewTaskBranchAfterModeChange", () => {
+  it("clears an inherited checkout branch so a new worktree can choose the default", () => {
+    expect(
+      resolveNewTaskBranchAfterModeChange("local", "worktree", "feature/local-only"),
+    ).toBeNull();
+  });
+
+  it("preserves an explicitly selected worktree base when the mode is unchanged", () => {
+    expect(resolveNewTaskBranchAfterModeChange("worktree", "worktree", "release")).toBe("release");
+  });
+
+  it("leaves other transitions and an absent selection alone", () => {
+    expect(resolveNewTaskBranchAfterModeChange("worktree", "local", "main")).toBe("main");
+    expect(resolveNewTaskBranchAfterModeChange("local", "local", "feature")).toBe("feature");
+    expect(resolveNewTaskBranchAfterModeChange("local", "worktree", null)).toBeNull();
   });
 });
 

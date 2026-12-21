@@ -2,6 +2,9 @@ import { useMessages, msg } from "gt-react";
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
 
 import type { ThreadStructure } from "@t3tools/client-runtime/state/shell";
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import { usePendingUserInputDraft as usePendingUserInputDraftLifecycle } from "./usePendingUserInputDraft";
+import { pendingUserInputRequestKey } from "../ChatView.logic";
 import {
   AuthOrchestrationOperateScope,
   type EnvironmentId,
@@ -43,8 +46,8 @@ import {
 } from "@t3tools/client-runtime/state/pending-user-input";
 import {
   carryDisplacedCustomAnswerIntoPrompt,
-  withdrawDisplacedCustomAnswerFromPrompt,
   derivePendingUserInputProgress,
+  withdrawDisplacedCustomAnswerFromPrompt,
   answerContextRecords,
   projectPendingUserInputAnswer,
   threadContextsReferencedByAnswer,
@@ -78,6 +81,12 @@ const EMPTY_PENDING_USER_INPUT_ANSWERS: Record<string, PendingUserInputDraftAnsw
 const NO_PENDING_REQUESTS = { approvals: [], userInputs: [] } as const;
 const NO_PENDING_APPROVALS: ReturnType<typeof derivePendingApprovals> = [];
 const NO_PENDING_USER_INPUTS: ReturnType<typeof derivePendingUserInputs> = [];
+const pendingUserInputAnswersStore = {
+  getState: usePendingUserInputAnswers.getState,
+  getInitialState: usePendingUserInputAnswers.getInitialState,
+  setState: usePendingUserInputAnswers.setState,
+  subscribe: usePendingUserInputAnswers.subscribe,
+};
 
 interface PendingUserInputDraftScope {
   readonly environmentId: EnvironmentId;
@@ -318,14 +327,17 @@ export function usePendingThreadRequests(input: {
       readonly draft: string;
       readonly key: string;
       readonly text: string;
+      readonly textWasSetAside: boolean;
       readonly attachmentIds: ReadonlyArray<string>;
     }>
   >([]);
-  // This hook outlives a thread switch, and each thread has its own draft.
-  const displacedDraftKey =
-    typeof composerDraftTarget === "string"
-      ? composerDraftTarget
-      : `${composerDraftTarget.environmentId}:${composerDraftTarget.threadId}`;
+  const displacedDraftKey = pendingUserInputRequestKey(composerDraftTarget, null);
+  // A queued-message edit owns its own prompt, but the thread still owns the provider's answers.
+  const isQueuedEdit = typeof composerDraftTarget === "string";
+  const answerDraftTarget =
+    isQueuedEdit && activeThreadId !== null
+      ? scopeThreadRef(environmentId, activeThreadId)
+      : composerDraftTarget;
   const [respondingRequestIds, setRespondingRequestIds] = useState<RuntimeRequestId[]>([]);
   const [respondingUserInputRequestIds, setRespondingUserInputRequestIds] = useState<
     RuntimeRequestId[]
@@ -352,6 +364,22 @@ export function usePendingThreadRequests(input: {
     activeThreadId,
     activePendingUserInput?.requestId,
   );
+  const {
+    returnQuestionTextToComposerDraft,
+    withdrawQuestionTextFromComposerDraft,
+    beginSubmission: beginPendingUserInputSubmission,
+  } = usePendingUserInputDraftLifecycle({
+    composerDraftTarget: answerDraftTarget,
+    activePendingUserInput,
+    projectionAvailable: serverProjection !== null && serverProjection.thread.id === activeThreadId,
+    requestStatus: (requestId) =>
+      serverProjection?.runtimeRequests.find((request) => request.id === requestId)?.status,
+    answersStore: pendingUserInputAnswersStore,
+    resolveQuestionDraftTarget: (requestId, questionId) =>
+      activeThreadId
+        ? questionAttachmentDraftId(environmentId, activeThreadId, requestId, questionId)
+        : null,
+  });
   const draftScope = {
     environmentId,
     activeThreadId,
@@ -493,6 +521,7 @@ export function usePendingThreadRequests(input: {
         return;
       }
       if (questionDrafts.some(({ target }) => notifyIfDraftWorkPending(target, m))) return;
+      const restoreFailedSubmission = beginPendingUserInputSubmission(requestId);
       const result = await respondToThreadUserInput({
         environmentId,
         input: {
@@ -505,12 +534,15 @@ export function usePendingThreadRequests(input: {
             : {}),
         },
       });
-      if (result._tag === "Failure" && !isAtomCommandInterrupted(result)) {
-        const error = squashAtomCommandFailure(result);
-        setThreadError(
-          activeThreadId,
-          thrownErrorMessage(error, m) ?? m(msg("Failed to submit user input.")),
-        );
+      if (result._tag === "Failure") {
+        restoreFailedSubmission();
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          setThreadError(
+            activeThreadId,
+            thrownErrorMessage(error, m) ?? m(msg("Failed to submit user input.")),
+          );
+        }
       }
       return result;
     };
@@ -559,10 +591,8 @@ export function usePendingThreadRequests(input: {
     // The option replaces the custom answer. Anything typed there is the user's text, so it
     // goes back to the thread draft instead of vanishing, with what was attached to it.
     const displacedAnswer =
-      readPendingUserInputDraft(draftScope).activePendingDraftAnswers[questionId]?.customAnswer;
-    const currentPrompt =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
-    const nextPrompt = carryDisplacedCustomAnswerIntoPrompt(currentPrompt, displacedAnswer);
+      readPendingUserInputDraft(draftScope).activePendingDraftAnswers[questionId]?.customAnswer ??
+      "";
     const questionTarget = activeThreadId
       ? questionAttachmentDraftId(
           environmentId,
@@ -588,14 +618,34 @@ export function usePendingThreadRequests(input: {
       });
       return false;
     }
-    if (nextPrompt !== currentPrompt) {
-      setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+    let textWasSetAside = false;
+    if (displacedAnswer.trim().length > 0) {
+      if (isQueuedEdit) {
+        const currentPrompt =
+          useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
+        const nextPrompt = carryDisplacedCustomAnswerIntoPrompt(currentPrompt, displacedAnswer);
+        if (nextPrompt !== currentPrompt) {
+          setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+          textWasSetAside = true;
+        }
+      } else {
+        textWasSetAside = returnQuestionTextToComposerDraft(
+          activePendingUserInput.requestId,
+          displacedAnswer.trim(),
+          answerDraftTarget,
+        );
+      }
+    }
+    if (textWasSetAside || attachmentIds.length > 0) {
       displacedAnswers.current.push({
         draft: displacedDraftKey,
         key: `${activePendingRequestKey}:${questionId}`,
-        text: displacedAnswer ?? "",
+        text: displacedAnswer,
+        textWasSetAside,
         attachmentIds,
       });
+    }
+    if (textWasSetAside) {
       toastManager.add({
         type: "info",
         title: m(msg("Your typed text was set aside")),
@@ -607,7 +657,7 @@ export function usePendingThreadRequests(input: {
         store.addThreadContexts(
           composerDraftTarget,
           threadContextsReferencedByAnswer(
-            displacedAnswer ?? "",
+            displacedAnswer,
             store.getComposerDraft(questionTarget)?.threadContexts ?? [],
           ),
           { appendReference: false },
@@ -657,18 +707,28 @@ export function usePendingThreadRequests(input: {
     if (displaced === undefined) return;
     const later = entries
       .slice(index + 1)
-      .filter((entry) => entry.draft === displaced.draft)
+      .filter((entry) => entry.draft === displaced.draft && entry.textWasSetAside)
       .map((entry) => entry.text);
     displacedAnswers.current = entries.filter((entry) => entry !== displaced);
-    const currentPrompt =
-      useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
-    const nextPrompt = withdrawDisplacedCustomAnswerFromPrompt(
-      currentPrompt,
-      displaced.text,
-      later,
-    );
-    if (nextPrompt !== currentPrompt) setComposerDraftPrompt(composerDraftTarget, nextPrompt);
-    if (activeThreadId && activePendingUserInput && displaced.attachmentIds.length > 0) {
+    if (!activePendingUserInput) return;
+    if (displaced.textWasSetAside && isQueuedEdit) {
+      const currentPrompt =
+        useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.prompt ?? "";
+      const nextPrompt = withdrawDisplacedCustomAnswerFromPrompt(
+        currentPrompt,
+        displaced.text,
+        later,
+      );
+      if (nextPrompt !== currentPrompt) setComposerDraftPrompt(composerDraftTarget, nextPrompt);
+    } else if (displaced.textWasSetAside) {
+      withdrawQuestionTextFromComposerDraft(
+        activePendingUserInput.requestId,
+        displaced.text,
+        later,
+        answerDraftTarget,
+      );
+    }
+    if (activeThreadId && displaced.attachmentIds.length > 0) {
       const questionTarget = questionAttachmentDraftId(
         environmentId,
         activeThreadId,

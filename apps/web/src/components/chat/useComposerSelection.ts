@@ -35,6 +35,7 @@ import {
   getStartedThreadModelChangeBlockReason,
   deriveLockedProvider,
   makeModelDisabledReason,
+  resolveBranchAfterEnvModeChange,
 } from "../ChatView.logic";
 interface ComposerSelectionInput {
   readonly environmentId: EnvironmentId;
@@ -51,6 +52,11 @@ interface ComposerSelectionInput {
   readonly supportsProviderSwitchingViaHandoff: boolean;
   readonly multipleModelSelections: ReadonlyArray<ModelSelection> | null;
   readonly runtimeMode: RuntimeMode;
+  readonly envMode: DraftThreadEnvMode;
+  readonly activeThreadBranch: string | null;
+  readonly setPendingServerThreadBranchEntry: Dispatch<
+    SetStateAction<{ readonly threadId: ThreadId; readonly branch: string | null } | null>
+  >;
   readonly isLocalDraftThread: boolean;
   readonly canOverrideServerThreadEnvMode: boolean;
   readonly setPendingServerThreadEnvModeEntry: Dispatch<
@@ -80,6 +86,9 @@ export function useComposerSelection(input: ComposerSelectionInput) {
     supportsProviderSwitchingViaHandoff,
     multipleModelSelections,
     runtimeMode,
+    envMode,
+    activeThreadBranch,
+    setPendingServerThreadBranchEntry,
     isLocalDraftThread,
     canOverrideServerThreadEnvMode,
     setPendingServerThreadEnvModeEntry,
@@ -254,14 +263,25 @@ export function useComposerSelection(input: ComposerSelectionInput) {
   const onEnvModeChange = (mode: DraftThreadEnvMode) => {
     if (multipleModelSelections !== null) return;
     cancelHeldComposerSend(composerTargetKey(composerDraftTarget));
+    const nextBranch = resolveBranchAfterEnvModeChange({
+      currentMode: envMode,
+      nextMode: mode,
+      currentBranch: activeThreadBranch,
+    });
     if (canOverrideServerThreadEnvMode) {
-      if (activeThread) setPendingServerThreadEnvModeEntry({ threadId: activeThread.id, mode });
+      if (activeThread) {
+        setPendingServerThreadEnvModeEntry({ threadId: activeThread.id, mode });
+        if (nextBranch !== activeThreadBranch) {
+          setPendingServerThreadBranchEntry({ threadId: activeThread.id, branch: nextBranch });
+        }
+      }
       scheduleComposerFocus();
       return;
     }
     if (isLocalDraftThread) {
       setDraftThreadContext(composerDraftTarget, {
         envMode: mode,
+        ...(nextBranch !== activeThreadBranch ? { branch: nextBranch } : {}),
         workspaceExplicit: true,
         startFromOrigin: resolveNewDraftStartFromOrigin({
           envMode: mode,

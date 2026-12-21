@@ -372,6 +372,20 @@ const SETTINGS_SEARCH_ITEMS = [
     ],
   },
   {
+    id: "auto-approve-full-access-safety-checks",
+    title: msg("Approve safety checks in Full access"),
+    to: "/settings/threads",
+    searchTerms: [
+      msg("full access codex claude dangerous command safety prompt auto approve unattended"),
+    ],
+  },
+  {
+    id: "parent-agent-can-approve-subagents",
+    title: msg("Parent agents can approve subagents"),
+    to: "/settings/threads",
+    searchTerms: [msg("delegated subagent child approval permission parent agent approve decline")],
+  },
+  {
     id: "color-scheme",
     title: msg("Color scheme"),
     to: "/settings/appearance",
@@ -509,6 +523,18 @@ const SETTINGS_SEARCH_ITEMS = [
     id: "composer-context",
     title: msg("Composer context"),
     to: "/settings/appearance",
+  },
+  {
+    id: "sidebar-usage-limits",
+    title: msg("Usage limits in sidebar"),
+    to: "/settings/general",
+    searchTerms: [msg("quota remaining rate limit codex claude footer subscription")],
+  },
+  {
+    id: "sidebar-usage-limits-layout",
+    title: msg("Usage limits layout"),
+    to: "/settings/general",
+    searchTerms: [msg("sidebar quota pill rows two lines wrap cramped providers")],
   },
   {
     id: "shared-panel-width",

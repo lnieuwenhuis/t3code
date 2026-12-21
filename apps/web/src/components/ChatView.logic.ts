@@ -1254,6 +1254,141 @@ export function shouldRefocusComposerOnWindowFocus(
   );
 }
 
+/** The pending question seen on the previous render and the draft target of
+ * the thread that showed it, so a disappearance can be attributed. */
+export interface PendingUserInputRequestSnapshot<TDraftTarget> {
+  requestId: string;
+  draftTarget: TDraftTarget;
+}
+
+/** Keeps answers and submission bookkeeping isolated when providers reuse request ids. */
+export function pendingUserInputRequestKey(
+  target: ScopedThreadRef | string,
+  requestId: string | null,
+) {
+  return JSON.stringify(
+    typeof target === "string"
+      ? [target, requestId]
+      : [target.environmentId, target.threadId, requestId],
+  );
+}
+
+/**
+ * A pending question holds typed text, and Stop, aborts or teardown remove it unanswered.
+ * True when that text should return to the composer draft: the request changed, was not
+ * submitted, and its thread is still on screen (an off-screen one risks the wrong draft).
+ */
+export function shouldRescueCancelledPendingUserInput<
+  TDraftTarget extends ScopedThreadRef | string,
+>(input: {
+  previous: PendingUserInputRequestSnapshot<TDraftTarget> | null;
+  nextRequestId: string | null;
+  currentDraftTarget: TDraftTarget;
+  wasSubmitted: boolean;
+}): boolean {
+  const { previous, nextRequestId, currentDraftTarget, wasSubmitted } = input;
+  if (!previous || previous.requestId === nextRequestId) {
+    return false;
+  }
+  return (
+    !wasSubmitted &&
+    pendingUserInputRequestKey(previous.draftTarget, null) ===
+      pendingUserInputRequestKey(currentDraftTarget, null)
+  );
+}
+
+/**
+ * Joins a request's non-blank typed custom answers, one per question, so a
+ * multi-question request keeps every answer the user wrote. Returns null when
+ * nothing non-blank was typed.
+ */
+export function collectPendingUserInputCustomAnswers(
+  answersByQuestion: Record<string, { readonly customAnswer?: string }> | undefined,
+): string | null {
+  const answers = Object.values(answersByQuestion ?? {})
+    .map((draft) => draft.customAnswer ?? "")
+    .filter((answer) => answer.trim().length > 0);
+  return answers.length === 0 ? null : answers.join("\n\n");
+}
+
+/**
+ * The draft store can still hold older unsent text while a question is pending, so a
+ * rescued answer is appended after a blank line instead of clobbering non-blank text.
+ * Null when the answer is blank.
+ */
+export function mergeComposerDraftPromptWithPendingAnswer(
+  existingDraftPrompt: string,
+  pendingCustomAnswer: string,
+): string | null {
+  if (pendingCustomAnswer.trim().length === 0) {
+    return null;
+  }
+  if (existingDraftPrompt.trim().length === 0) {
+    return pendingCustomAnswer;
+  }
+  if (existingDraftPrompt === pendingCustomAnswer) {
+    return existingDraftPrompt;
+  }
+  return `${existingDraftPrompt}\n\n${pendingCustomAnswer}`;
+}
+
+/**
+ * Resolves the draft update when typed pending-question text leaves its answer
+ * slot. A null result means there is no text to return, so the caller must
+ * preserve both the persisted draft and any carried-draft bookkeeping.
+ */
+export function resolveComposerDraftPromptAfterReturningPendingAnswer(input: {
+  draftPrompt: string;
+  carriedDraftPrompt: string | null;
+  pendingCustomAnswer: string;
+  discardEmptyCarriedDraft?: boolean;
+  unrelatedDraftPrompt?: string;
+}): string | null {
+  if (
+    input.discardEmptyCarriedDraft &&
+    input.pendingCustomAnswer.trim().length === 0 &&
+    input.carriedDraftPrompt !== null &&
+    input.draftPrompt === input.carriedDraftPrompt
+  ) {
+    return input.unrelatedDraftPrompt ?? "";
+  }
+  const existingDraftPrompt =
+    input.carriedDraftPrompt !== null && input.draftPrompt === input.carriedDraftPrompt
+      ? (input.unrelatedDraftPrompt ?? "")
+      : input.draftPrompt;
+  return mergeComposerDraftPromptWithPendingAnswer(existingDraftPrompt, input.pendingCustomAnswer);
+}
+
+/**
+ * A new question takes over the composer, so the typed draft moves into its first answer.
+ * Null when the request already has answer state (seen on an earlier visit), the question
+ * rejects custom answers, or the draft is blank.
+ */
+export function resolveComposerDraftToCarryIntoPendingUserInput(input: {
+  hasAnswerState: boolean;
+  allowCustomAnswer?: boolean;
+  draftPrompt: string;
+}): string | null {
+  if (
+    input.hasAnswerState ||
+    input.allowCustomAnswer === false ||
+    input.draftPrompt.trim().length === 0
+  ) {
+    return null;
+  }
+  return input.draftPrompt;
+}
+
+export function resolveBranchAfterEnvModeChange(input: {
+  currentMode: DraftThreadEnvMode;
+  nextMode: DraftThreadEnvMode;
+  currentBranch: string | null;
+}): string | null {
+  return input.currentMode !== "worktree" && input.nextMode === "worktree"
+    ? null
+    : input.currentBranch;
+}
+
 /** Includes the annotation screenshot only within the attachment cap; exceeding it rejects the whole turn. */
 export function mergeDirectPreviewAnnotation(input: {
   readonly images: ReadonlyArray<ComposerImageAttachment>;

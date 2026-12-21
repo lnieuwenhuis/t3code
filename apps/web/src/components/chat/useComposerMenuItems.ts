@@ -502,5 +502,11 @@ export function useComposerMenuItems({
       : gt`No matching command.`;
   })();
 
-  return { items, isLoading, emptyState };
+  const partialResultsHint =
+    !workspaceEntries.isPending && composerTriggerKind === "path" && workspaceEntries.truncated
+      ? workspaceEntries.entries.length === 0
+        ? "Workspace results are partial. Refine your query to search more precisely."
+        : "Showing partial results. Refine your query to narrow the file search."
+      : null;
+  return { items, isLoading, emptyState, partialResultsHint };
 }

@@ -22,6 +22,7 @@ import {
   ProviderDriverKind,
   type ProviderInstanceId,
   type SidebarProjectGroupingMode,
+  type SidebarUsageLimitsLayout,
 } from "@t3tools/contracts";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -156,6 +157,12 @@ const RESPONSE_STREAMING_MODE_LABELS: Record<ResponseStreamingMode, string> = {
 const RESPONSE_STREAMING_MODE_DESCRIPTIONS: Record<ResponseStreamingMode, string> = {
   turn: msg("Text appears once the agent finishes its turn."),
   paragraph: msg("Each paragraph or code block appears as soon as it is complete."),
+};
+
+const SIDEBAR_USAGE_LIMITS_LAYOUT_LABELS: Record<SidebarUsageLimitsLayout, string> = {
+  auto: msg("Automatic"),
+  "one-row": msg("One row"),
+  "two-rows": msg("Two rows"),
 };
 
 const SIDEBAR_PROJECT_SORT_ORDER_LABELS: Record<SidebarProjectSortOrder, string> = {
@@ -540,6 +547,12 @@ export function useSettingsRestore(onRestored?: () => void) {
     ...(settings.sidebarProjectGroupingMode !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode
       ? [gt`Project Grouping`]
       : []),
+    ...(settings.sidebarUsageLimitsEnabled !== DEFAULT_UNIFIED_SETTINGS.sidebarUsageLimitsEnabled
+      ? ["Usage limits in sidebar"]
+      : []),
+    ...(settings.sidebarUsageLimitsLayout !== DEFAULT_UNIFIED_SETTINGS.sidebarUsageLimitsLayout
+      ? ["Usage limits layout"]
+      : []),
     ...(settings.sidebarProjectSortOrder !== DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder
       ? [gt`Project order`]
       : []),
@@ -755,6 +768,8 @@ export function useSettingsRestore(onRestored?: () => void) {
       environmentIdentificationMode: DEFAULT_UNIFIED_SETTINGS.environmentIdentificationMode,
       glassOpacity: DEFAULT_UNIFIED_SETTINGS.glassOpacity,
       panelAnimationDurationMs: DEFAULT_UNIFIED_SETTINGS.panelAnimationDurationMs,
+      sidebarUsageLimitsEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarUsageLimitsEnabled,
+      sidebarUsageLimitsLayout: DEFAULT_UNIFIED_SETTINGS.sidebarUsageLimitsLayout,
       sidebarProjectGroupingMode: DEFAULT_UNIFIED_SETTINGS.sidebarProjectGroupingMode,
       sidebarProjectSortOrder: DEFAULT_UNIFIED_SETTINGS.sidebarProjectSortOrder,
       sidebarWorkingShelfEnabled: DEFAULT_UNIFIED_SETTINGS.sidebarWorkingShelfEnabled,
@@ -1022,6 +1037,69 @@ export function GeneralSettingsPanel() {
             </Select>
           }
         />
+        <SettingsRow
+          {...setting("sidebar-usage-limits")}
+          description={gt`Show each provider's remaining subscription quota above the sidebar footer. Select it to open Usage → Limits.`}
+          control={
+            <Switch
+              checked={settings.sidebarUsageLimitsEnabled}
+              onCheckedChange={(checked) =>
+                updateSettings({ sidebarUsageLimitsEnabled: Boolean(checked) })
+              }
+              aria-label={gt`Usage limits in sidebar`}
+            />
+          }
+        />
+        <SettingsRow
+          {...setting("sidebar-usage-limits-layout")}
+          description={gt`Automatic wraps the usage limits onto two rows once more than three providers report limits.`}
+          resetAction={
+            settings.sidebarUsageLimitsLayout !==
+            DEFAULT_UNIFIED_SETTINGS.sidebarUsageLimitsLayout ? (
+              <SettingResetButton
+                ariaLabel={gt`Reset usage limits layout to default`}
+                onClick={() =>
+                  updateSettings({
+                    sidebarUsageLimitsLayout: DEFAULT_UNIFIED_SETTINGS.sidebarUsageLimitsLayout,
+                  })
+                }
+              />
+            ) : null
+          }
+          control={
+            <Select
+              value={settings.sidebarUsageLimitsLayout}
+              disabled={!settings.sidebarUsageLimitsEnabled}
+              onValueChange={(value) => {
+                if (value === "auto" || value === "one-row" || value === "two-rows") {
+                  updateSettings({ sidebarUsageLimitsLayout: value });
+                }
+              }}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-full sm:w-40"
+                aria-label={gt`Usage limits layout`}
+              >
+                <SelectValue>
+                  {m(SIDEBAR_USAGE_LIMITS_LAYOUT_LABELS[settings.sidebarUsageLimitsLayout])}
+                </SelectValue>
+              </SelectTrigger>
+              <SelectPopup align="end" alignItemWithTrigger={false}>
+                <SelectItem hideIndicator value="auto">
+                  {m(SIDEBAR_USAGE_LIMITS_LAYOUT_LABELS.auto)}
+                </SelectItem>
+                <SelectItem hideIndicator value="one-row">
+                  {m(SIDEBAR_USAGE_LIMITS_LAYOUT_LABELS["one-row"])}
+                </SelectItem>
+                <SelectItem hideIndicator value="two-rows">
+                  {m(SIDEBAR_USAGE_LIMITS_LAYOUT_LABELS["two-rows"])}
+                </SelectItem>
+              </SelectPopup>
+            </Select>
+          }
+        />
+
         <SettingsRow
           {...setting("working-shelf")}
           description={
@@ -2204,6 +2282,43 @@ export function ThreadsSettingsPanel() {
       </SettingsSection>
 
       <ProjectDefaultsSettings category="general" />
+
+      {!isProjectScope ? (
+        <SettingsSection id="approvals" title={gt`Approvals`}>
+          <SettingsRow
+            serverScoped
+            settingKeys={["autoApproveFullAccessSafetyChecks"]}
+            {...setting("auto-approve-full-access-safety-checks")}
+            description={gt`In Full access, automatically approve provider safety prompts that Codex and Claude Code still raise. Claude's dangerous-removal check, organization policies, your ask rules, and Codex network, terminal-input, and folder-write grants still stop.`}
+            control={
+              <ScopedSwitch
+                settingKeys={["autoApproveFullAccessSafetyChecks"]}
+                checked={settings.autoApproveFullAccessSafetyChecks}
+                onCheckedChange={(checked) =>
+                  updateSettings({ autoApproveFullAccessSafetyChecks: Boolean(checked) })
+                }
+                aria-label={gt`Approve safety checks in Full access`}
+              />
+            }
+          />
+          <SettingsRow
+            serverScoped
+            settingKeys={["parentAgentCanApproveSubagents"]}
+            {...setting("parent-agent-can-approve-subagents")}
+            description={gt`Let a parent agent inspect and approve or decline pending permission requests on its own delegated subagent threads. Agents can never approve their own requests.`}
+            control={
+              <ScopedSwitch
+                settingKeys={["parentAgentCanApproveSubagents"]}
+                checked={settings.parentAgentCanApproveSubagents}
+                onCheckedChange={(checked) =>
+                  updateSettings({ parentAgentCanApproveSubagents: Boolean(checked) })
+                }
+                aria-label={gt`Parent agents can approve subagents`}
+              />
+            }
+          />
+        </SettingsSection>
+      ) : null}
 
       {!isProjectScope ? (
         <SettingsSection id="snooze" title={gt`Snooze`}>

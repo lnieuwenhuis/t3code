@@ -25,6 +25,8 @@ import {
   type SourceControlRepositoryLookupInput,
 } from "@t3tools/contracts";
 
+import { isSshRemoteUrl } from "@t3tools/shared/sourceControl";
+
 import * as ServerConfig from "../config.ts";
 import { expandHomePath } from "@t3tools/provider-core/server/pathExpansion";
 import * as SourceControlRateLimit from "@t3tools/source-control-core/server/SourceControlRateLimit";
@@ -43,6 +45,44 @@ import { cloneUrlForProtocol, cloneUrlProtocol } from "@t3tools/shared/cloneUrl"
 const isSourceControlRepositoryError = Schema.is(SourceControlRepositoryError);
 const isSourceControlProviderError = Schema.is(SourceControlProviderError);
 const isGitCommandError = Schema.is(GitCommandError);
+
+function cloneFailureDetail(stderr: string, remoteUrl?: string | null): string {
+  if (/host key verification failed/iu.test(stderr)) {
+    return "SSH could not verify the source control host. Add its host key to known_hosts and try again.";
+  }
+  if (
+    /permission denied \(publickey(?:,[^)]+)?\)|public key authentication failed/iu.test(stderr)
+  ) {
+    return "SSH authentication failed. Add an SSH key to your source control account and try again.";
+  }
+  if (
+    /http basic: access denied|could not read username|terminal prompts disabled/iu.test(stderr)
+  ) {
+    return "HTTPS authentication failed. Configure Git credentials for the source control host and try again.";
+  }
+  if (/authentication failed/iu.test(stderr)) {
+    if (remoteUrl && isSshRemoteUrl(remoteUrl)) {
+      return "SSH authentication failed. Add an SSH key to your source control account and try again.";
+    }
+    if (remoteUrl && /^https?:\/\//iu.test(remoteUrl)) {
+      return "HTTPS authentication failed. Configure Git credentials for the source control host and try again.";
+    }
+    return "Git authentication failed. Check the credentials configured for this remote and try again.";
+  }
+  if (/could not resolve (?:host|hostname)/iu.test(stderr)) {
+    return "The source control host could not be resolved. Check your network or VPN connection and try again.";
+  }
+  if (/connection (?:timed out|refused)|operation timed out|failed to connect/iu.test(stderr)) {
+    return "Git could not connect to the source control host. Check your network or VPN connection and try again.";
+  }
+  if (/repository not found|could not read from remote repository/iu.test(stderr)) {
+    return "The repository could not be read. Check that it exists and that your Git credentials have access.";
+  }
+
+  return stderr.trim()
+    ? redactUrlCredentials(stderr.trim())
+    : "Git could not clone the repository. Verify that the remote works in a terminal and try again.";
+}
 
 export class SourceControlRepositoryService extends Context.Service<
   SourceControlRepositoryService,
@@ -304,12 +344,12 @@ export const make = Effect.gen(function* () {
   );
 
   const normalizeDestinationPath = Effect.fn("SourceControlRepositoryService.normalizeDestination")(
-    function* (destinationPath: string) {
+    function* (destinationPath: string, provider: SourceControlProviderKind) {
       const trimmed = destinationPath.trim();
       if (trimmed.length === 0) {
         return yield* new SourceControlRepositoryError({
           operation: "cloneRepository",
-          provider: SourceControlProviderKind.make("unknown"),
+          provider,
           detail: "Choose a destination path before cloning.",
         });
       }
@@ -319,8 +359,8 @@ export const make = Effect.gen(function* () {
   );
 
   const prepareDestination = Effect.fn("SourceControlRepositoryService.prepareDestination")(
-    function* (destinationPath: string) {
-      const normalizedDestination = yield* normalizeDestinationPath(destinationPath);
+    function* (destinationPath: string, provider: SourceControlProviderKind) {
+      const normalizedDestination = yield* normalizeDestinationPath(destinationPath, provider);
       if (yield* fileSystem.exists(normalizedDestination)) {
         const entries = yield* fileSystem
           .readDirectory(normalizedDestination, { recursive: false })
@@ -329,7 +369,7 @@ export const make = Effect.gen(function* () {
               (cause) =>
                 new SourceControlRepositoryError({
                   operation: "cloneRepository",
-                  provider: SourceControlProviderKind.make("unknown"),
+                  provider,
                   detail: "Destination path already exists and is not a directory.",
                   cause,
                 }),
@@ -338,7 +378,7 @@ export const make = Effect.gen(function* () {
         if (entries.length > 0) {
           return yield* new SourceControlRepositoryError({
             operation: "cloneRepository",
-            provider: SourceControlProviderKind.make("unknown"),
+            provider,
             detail: "Destination path already exists and is not empty.",
           });
         }
@@ -361,11 +401,15 @@ export const make = Effect.gen(function* () {
   const prepareClone = Effect.fn("SourceControlRepositoryService.prepareClone")(function* (
     input: SourceControlCloneRepositoryInput,
   ) {
-    const preparedDestination = yield* prepareDestination(input.destinationPath);
     let repository: SourceControlRepositoryInfo | null = null;
     let remoteUrl = input.remoteUrl?.trim() ?? null;
     let provider: SourceControlProviderKind =
-      input.provider ?? SourceControlProviderKind.make("unknown");
+      input.provider ??
+      (remoteUrl ? sourceControlDefinitions.recognizeRemote(remoteUrl)?.kind : null) ??
+      SourceControlProviderKind.make("unknown");
+    const preparedDestination = yield* prepareDestination(input.destinationPath, provider).pipe(
+      mapRepositoryError("cloneRepository", provider),
+    );
 
     if (input.provider && input.repository) {
       repository = yield* lookupRepository({
@@ -446,9 +490,12 @@ export const make = Effect.gen(function* () {
         if (stderrTail.length > 4) stderrTail.shift();
       });
     };
+    const provider =
+      input.provider ??
+      sourceControlDefinitions.recognizeRemote(cloneUrl)?.kind ??
+      SourceControlProviderKind.make("unknown");
     // Git misreads @ in a pathless URL's query as userinfo and echoes its suffix as the host.
     const normalizedCloneUrl = cloneUrl.replace(/^([a-z][a-z0-9+.-]*:\/\/[^/?#]+)\?/i, "$1/?");
-    const provider = input.provider ?? SourceControlProviderKind.make("unknown");
     const timeoutMs = options?.timeoutMs === undefined ? CLONE_TIMEOUT_MS : options.timeoutMs;
     const clone = git
       .execute({
@@ -457,7 +504,7 @@ export const make = Effect.gen(function* () {
         args: ["clone", "--progress", "--", normalizedCloneUrl, path.basename(destinationPath)],
         // The deadline is applied below so a timeout is reported as one, not as git's last line.
         timeoutMs: null,
-        // Buffered output is unused and progress can be huge; cap it while retaining line callbacks.
+        // Progress can be huge; cap buffered output while retaining line callbacks.
         maxOutputBytes: 256 * 1024,
         appendTruncationMarker: true,
         keepLineCallbacksAfterTruncation: true,
@@ -470,10 +517,7 @@ export const make = Effect.gen(function* () {
             new SourceControlRepositoryError({
               operation: "cloneRepository",
               provider,
-              detail:
-                stderrTail.length > 0
-                  ? stderrTail.join(" ")
-                  : "The repository could not be cloned.",
+              detail: cloneFailureDetail(stderrTail.join(" "), cloneUrl),
               cause,
             }),
         ),
@@ -487,21 +531,41 @@ export const make = Effect.gen(function* () {
           ),
         )
       : clone;
-    if (timeoutMs === null) return yield* watchedClone;
     // Interrupting the clone closes the scope that owns git, which kills it.
-    return yield* watchedClone.pipe(
-      Effect.timeoutOrElse({
-        duration: timeoutMs,
-        orElse: () =>
-          Effect.fail(
-            new SourceControlRepositoryError({
-              operation: "cloneRepository",
-              provider,
-              detail: `The clone timed out after ${Duration.format(Duration.millis(timeoutMs))}.`,
+    const cloneWithDeadline =
+      timeoutMs === null
+        ? watchedClone
+        : watchedClone.pipe(
+            Effect.timeoutOrElse({
+              duration: timeoutMs,
+              orElse: () =>
+                Effect.fail(
+                  new SourceControlRepositoryError({
+                    operation: "cloneRepository",
+                    provider,
+                    detail: `The clone timed out after ${Duration.format(Duration.millis(timeoutMs))}.`,
+                  }),
+                ),
             }),
-          ),
-      }),
-    );
+          );
+    const cloneResult = yield* cloneWithDeadline;
+    if (cloneResult.exitCode !== 0) {
+      return yield* new SourceControlRepositoryError({
+        operation: "cloneRepository",
+        provider,
+        detail: cloneFailureDetail(stderrTail.join(" ") || cloneResult.stderr, cloneUrl),
+        cause: new GitCommandError({
+          operation: "SourceControlRepositoryService.cloneRepository",
+          command: "git",
+          cwd: path.dirname(destinationPath),
+          argumentCount: 4,
+          exitCode: cloneResult.exitCode,
+          stdoutLength: cloneResult.stdout.length,
+          stderrLength: cloneResult.stderr.length,
+          detail: "git clone exited with a non-zero status.",
+        }),
+      });
+    }
   });
 
   const cloneRepository = Effect.fn("SourceControlRepositoryService.cloneRepository")(function* (
@@ -552,7 +616,10 @@ export const make = Effect.gen(function* () {
   const discardClone = Effect.fn("SourceControlRepositoryService.discardClone")(function* (
     destinationPath: string,
   ) {
-    const normalized = yield* normalizeDestinationPath(destinationPath);
+    const normalized = yield* normalizeDestinationPath(
+      destinationPath,
+      SourceControlProviderKind.make("unknown"),
+    );
     // Only .git-bearing partial clones may be deleted; other files arrived after the empty-directory check.
     // Missing destinations are already discarded; other read failures must refuse removal.
     const entries = yield* fileSystem.readDirectory(normalized).pipe(

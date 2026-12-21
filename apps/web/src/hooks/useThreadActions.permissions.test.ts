@@ -3,9 +3,11 @@ import {
   AuthSourceControlWriteScope,
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   ThreadId,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
+import type { ThreadRuntimeSummary } from "@t3tools/client-runtime/state/models";
 import * as Cause from "effect/Cause";
 import { AsyncResult } from "effect/reactivity";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
@@ -20,6 +22,14 @@ import {
   setThreadDetailsExpanded,
 } from "../threadDetailsExpandedStore";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((complete) => {
+    resolve = complete;
+  });
+  return { promise, resolve };
+}
+
 const state = vi.hoisted(() => ({
   serverConfig: { shellThreadFamilies: false },
   familyLookupFails: false,
@@ -30,14 +40,13 @@ const state = vi.hoisted(() => ({
     projectId: ProjectId;
     title: string;
     worktreePath: string | null;
+    runtime: ThreadRuntimeSummary | null;
     lineage: {
       parentThreadId: ThreadId | null;
       relationshipToParent: "fork" | "subagent" | null;
       rootThreadId: ThreadId;
       sideChat?: boolean;
     };
-    session: { status: "ready" | "stopped" } | null;
-    runtime?: null;
     latestTurn: null;
   }[],
   archivedThreads: [] as ReturnType<typeof archivedShell>[],
@@ -60,6 +69,7 @@ const state = vi.hoisted(() => ({
   onArchivedSnapshotRead: undefined as (() => void) | undefined,
   archivedSnapshotFails: false,
   sessionLookupFails: false,
+  fetchArchivedThreadShells: vi.fn(),
 }));
 
 vi.mock("gt-react", async (importOriginal) => {
@@ -201,6 +211,7 @@ vi.mock("../uiStateStore", () => ({
     }),
 }));
 vi.mock("../lib/archivedThreadsState", () => ({
+  fetchArchivedThreadShells: state.fetchArchivedThreadShells,
   refreshArchivedThreadsForEnvironment: () => state.localEffects.push("refresh-archive"),
   readArchivedThreadShell: (ref: ScopedThreadRef) =>
     state.archivedThreads.find(
@@ -352,8 +363,15 @@ beforeEach(() => {
       projectId: ProjectId.make("project"),
       title: "Thread",
       worktreePath: null,
+      runtime: {
+        status: "idle",
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "codex",
+        lastError: null,
+        updatedAt: "2026-10-11T00:00:00Z",
+      },
       lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: target.threadId },
-      session: null,
       latestTurn: null,
     },
   ];
@@ -368,6 +386,7 @@ beforeEach(() => {
   state.onArchivedSnapshotRead = undefined;
   state.archivedSnapshotFails = false;
   state.sessionLookupFails = false;
+  state.fetchArchivedThreadShells.mockReset().mockImplementation(async () => state.archivedThreads);
   useRightPanelStore.setState(useRightPanelStore.getInitialState(), true);
   useDiffPanelStore.setState(useDiffPanelStore.getInitialState(), true);
   usePreviewMiniPlayerStore.setState(usePreviewMiniPlayerStore.getInitialState(), true);
@@ -393,6 +412,42 @@ describe("thread action permissions", () => {
       expect(state.requests).toEqual([
         expect.objectContaining({ action: name, environmentId: secondary }),
       ]);
+    },
+  );
+
+  it.each(["confirmAndDeleteThread", "confirmAndUnpinThread"] as const)(
+    "%s blocks a forbidden confirmation",
+    async (action) => {
+      await useThreadActions()[action](target);
+      expect(state.confirm).not.toHaveBeenCalled();
+      expect(state.requests).toEqual([]);
+    },
+  );
+
+  it.each(["confirmAndDeleteThread", "confirmAndUnpinThread"] as const)(
+    "%s rechecks after the confirmation",
+    async (action) => {
+      state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+      const confirmation = deferred<boolean>();
+      const confirmationOpened = deferred<void>();
+      state.confirm.mockImplementation(() => {
+        confirmationOpened.resolve();
+        return confirmation.promise;
+      });
+      const result = useThreadActions()[action](target);
+      // Deletion resolves archived targets asynchronously before opening the dialog.
+      await Promise.race([
+        confirmationOpened.promise,
+        result.then(() => {
+          throw new Error("Action completed before requesting confirmation");
+        }),
+      ]);
+      expect(state.confirm).toHaveBeenCalledOnce();
+      state.scopes.get(secondary)!.clear();
+      confirmation.resolve(true);
+      await result;
+      expect(state.requests).toEqual([]);
+      expect(state.localEffects).toEqual([]);
     },
   );
 
@@ -457,6 +512,31 @@ describe("thread action permissions", () => {
       expect.objectContaining({ action: "delete", environmentId: secondary }),
     ]);
     expect(state.localEffects).toContain("clear-draft:thread");
+  });
+
+  it("loads an archived target only with its own environment's grant", async () => {
+    state.fetchArchivedThreadShells.mockResolvedValue([{ ...state.threads[0]!, runtime: null }]);
+    state.threads = [];
+    const actions = useThreadActions();
+    await actions.deleteThread(target);
+    expect(state.requests).toEqual([]);
+    expect(state.fetchArchivedThreadShells).not.toHaveBeenCalled();
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    expect((await actions.deleteThread(target))._tag).toBe("Success");
+    expect(state.requests).toEqual([
+      expect.objectContaining({ action: "delete", environmentId: secondary }),
+    ]);
+    expect(state.fetchArchivedThreadShells).toHaveBeenCalledExactlyOnceWith(secondary);
+  });
+
+  it("stops before delete and local cleanup when permission is revoked during session stop", async () => {
+    state.scopes.get(secondary)!.add(AuthOrchestrationOperateScope);
+    state.afterRequest = () => state.scopes.get(secondary)!.clear();
+    seedThreadPanelState(target);
+    expect((await useThreadActions().deleteThread(target))._tag).toBe("Failure");
+    expect(state.requests.map((request) => request.action)).toEqual(["stopSession"]);
+    expect(state.localEffects).toEqual([]);
+    expect(threadPanelStatePresence(target)).toEqual(panelStateKept);
   });
 
   it.each([{ reason: "without source-control permission", sessionLookupFails: false }])(

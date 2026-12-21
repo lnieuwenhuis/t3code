@@ -400,25 +400,27 @@ function returnUnsentAnswersToThreadDraft(
   const threadContexts: ThreadContextRecord[] = [];
   for (const requestId of unansweredRequestIds) {
     const drafts = answers[userInputDraftKey(environmentId, threadId, requestId)] ?? {};
+    const carriedText = Object.values(drafts)
+      .flatMap(({ customAnswer }) => (customAnswer?.trim() ? [customAnswer] : []))
+      .join("\n\n");
+    // The editor may already have kept the full answer set in the persisted composer draft.
+    const alreadyCarried =
+      carriedText.length > 0 &&
+      (currentPrompt === carriedText || currentPrompt.endsWith(`\n\n${carriedText}`));
     for (const [questionId, { customAnswer }] of Object.entries(drafts)) {
-      const nextPrompt = carryDisplacedCustomAnswerIntoPrompt(prompt, customAnswer);
-      if (nextPrompt === prompt) continue;
-      prompt = nextPrompt;
+      if (!customAnswer?.trim()) continue;
+      if (!alreadyCarried) prompt = carryDisplacedCustomAnswerIntoPrompt(prompt, customAnswer);
       const questionDraft = store.getComposerDraft(
         questionAttachmentDraftId(environmentId, threadId, requestId, questionId),
       );
       threadContexts.push(
-        ...threadContextsReferencedByAnswer(
-          customAnswer ?? "",
-          questionDraft?.threadContexts ?? [],
-        ),
+        ...threadContextsReferencedByAnswer(customAnswer, questionDraft?.threadContexts ?? []),
       );
     }
   }
-  if (prompt !== currentPrompt) {
-    store.setPrompt(target, prompt);
+  if (prompt !== currentPrompt) store.setPrompt(target, prompt);
+  if (threadContexts.length > 0)
     store.addThreadContexts(target, threadContexts, { appendReference: false });
-  }
 
   const threadPrefix = questionAttachmentDraftPrefix(environmentId, threadId);
   const preparingKeys = Object.keys(useQuestionAttachmentPreparation.getState().counts);

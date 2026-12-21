@@ -116,6 +116,7 @@ const ownedScanner = (processIds: ReadonlyArray<number> = [1234]) =>
 const layerLsofScanner = (input: {
   readonly pid: () => number;
   readonly fetch: typeof globalThis.fetch;
+  readonly port?: number;
   readonly stdout?: () => string;
   readonly backgroundPolicy?: Layer.Layer<BackgroundPolicy.BackgroundPolicy>;
 }) =>
@@ -127,7 +128,8 @@ const layerLsofScanner = (input: {
         Layer.succeed(ProcessRunner.ProcessRunner, {
           run: () =>
             Effect.succeed({
-              stdout: input.stdout?.() ?? `p${input.pid()}\ncnode\nn*:${LSOF_TEST_PORT}\n`,
+              stdout:
+                input.stdout?.() ?? `p${input.pid()}\ncnode\nn*:${input.port ?? LSOF_TEST_PORT}\n`,
               stderr: "",
               code: null,
               timedOut: false,

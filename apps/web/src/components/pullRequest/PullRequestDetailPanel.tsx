@@ -78,8 +78,8 @@ import type { ReviewCommentContext } from "~/reviewCommentContext";
 import { useProjects, useServerConfigs } from "~/state/entities";
 import { useEnvironments } from "~/state/environments";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "~/state/query";
+import { usePullRequestRefresh } from "./usePullRequestRefresh";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
-import { useLiveRefresh } from "~/hooks/useLiveRefresh";
 import { pullRequestEnvironment, usePullRequestTurnRefresh } from "~/state/pullRequests";
 import { appAtomRegistry } from "~/rpc/atomRegistry";
 import { useAtomCommand } from "~/state/use-atom-command";
@@ -172,7 +172,6 @@ import {
   type PullRequestChatSubject,
   type PullRequestFinding,
   shouldLoadPullRequestActivity,
-  shouldRefreshPullRequestActivity,
   shouldRefreshPullRequestActivityRead,
 } from "./pullRequestDetail.logic";
 import {
@@ -833,7 +832,20 @@ export function PullRequestDetailPanel({
     if (loadActivity) refreshActivityQuery();
     refreshNativeStack();
   };
-  const [refreshToken, setRefreshToken] = useState(0);
+  const { refreshArtifacts, refreshToken, isInvalidating, refreshFromHost, refetchFromHost } =
+    usePullRequestRefresh({
+      environmentId,
+      reference,
+      scopeKey: tabScopeKey,
+      detail: coreDetail,
+      refreshMetadata: detailQuery.refresh,
+      refreshActivity: () => {
+        if (loadActivity) refreshActivityQuery();
+      },
+      activityIsPending: activityQuery.isPending,
+      refreshDetail,
+      forcedRefreshToken,
+    });
   const seenHeadKey = `${environmentId}:${pullRequestKey}`;
   const [storedSeenHead, setSeenHead] = useState<ReturnType<typeof seenPullRequestHead> | null>(
     null,
@@ -848,58 +860,7 @@ export function PullRequestDetailPanel({
   const shownHeadSha = seenHead.sha ?? detail?.headSha;
   const unseenHeadSha =
     detail?.state === "open" && detail.headSha !== shownHeadSha ? detail.headSha : undefined;
-  const [activityRevision, setActivityRevision] = useState<{
-    readonly key: string;
-    readonly updatedAt: string;
-  } | null>(null);
-  const [activityRevalidations, setActivityRevalidations] = useState(0);
-  const coreUpdatedAt = coreDetail?.updatedAt ?? null;
-  if (
-    loadActivity &&
-    coreUpdatedAt !== null &&
-    (activityRevision?.key !== tabScopeKey || activityRevision.updatedAt !== coreUpdatedAt)
-  ) {
-    const next = { key: tabScopeKey, updatedAt: coreUpdatedAt };
-    if (!shouldRefreshPullRequestActivity(activityRevision, next)) {
-      setActivityRevision(next);
-    } else if (!activityQuery.isPending) {
-      // Interrupting a mutation's activity refresh can leave SWR displaying stale data.
-      setActivityRevision(next);
-      setActivityRevalidations((count) => count + 1);
-      setRefreshToken((token) => token + 1);
-    }
-  }
-  const revalidateActivity = useEffectEvent(() => {
-    if (loadActivity) activityQuery.refresh();
-  });
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes the activity query after commit when render counts a new detail revision
-  useEffect(() => {
-    if (activityRevalidations > 0) revalidateActivity();
-  }, [activityRevalidations]);
-  useLiveRefresh(
-    () => {
-      detailQuery.refresh();
-    },
-    { key: `pull-request:${environmentId}:${pullRequestKey}` },
-  );
-  const invalidate = useAtomCommand(pullRequestEnvironment.invalidate, { reportFailure: false });
-  const [isInvalidating, setIsInvalidating] = useState(false);
   const refreshing = isInvalidating || detailQuery.isPending;
-  /** Resolves whether the host cache was invalidated before the refetch. */
-  const refetchFromHost = async () => {
-    setIsInvalidating(true);
-    // Atom commands settle without throwing, so reset always runs.
-    const invalidated = await invalidate({ environmentId, input: { reference } });
-    refreshDetail();
-    setRefreshToken((token) => token + 1);
-    setIsInvalidating(false);
-    return invalidated._tag === "Success";
-  };
-  const refreshArtifacts = useRef<(() => void) | null>(null);
-  const refreshFromHost = async () => {
-    await refetchFromHost();
-    refreshArtifacts.current?.();
-  };
   const timelineAnchor =
     revealAnchor?.kind !== "timeline"
       ? null
@@ -954,20 +915,10 @@ export function PullRequestDetailPanel({
     },
     [],
   );
-  const refreshFromHostOnRequest = useEffectEvent(() => void refreshFromHost());
-  const appliedForcedToken = useRef(forcedRefreshToken);
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a new forced refresh token invalidates the host cache and refetches
-  useEffect(() => {
-    if (appliedForcedToken.current === forcedRefreshToken) return;
-    appliedForcedToken.current = forcedRefreshToken;
-    refreshFromHostOnRequest();
-  }, [forcedRefreshToken]);
-  const runAction = useAtomCommand(pullRequestEnvironment.runAction, {
-    reportFailure: false,
-  });
-  const postComment = useAtomCommand(pullRequestEnvironment.comment, {
-    reportFailure: false,
-  });
+  const runAction = useAtomCommand(pullRequestEnvironment.runAction, { reportFailure: false });
+  const postComment = useAtomCommand(pullRequestEnvironment.comment, { reportFailure: false });
+  // Which action is in flight, not merely that one is: every control here is disabled while any
+  // of them runs, but only the button that was pressed may say what it is doing.
   const [pendingAction, setPendingAction] = useState<PullRequestAction | null>(null);
   const actionPending = pendingAction !== null;
   const newThread = useNewThreadHandler();

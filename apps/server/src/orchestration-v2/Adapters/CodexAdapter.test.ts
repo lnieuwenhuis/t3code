@@ -1269,44 +1269,108 @@ describe("CodexAdapter model, approvals, MCP & steering", () => {
   );
 
   it.effect.each([
-    { name: "dangerous command", networkApprovalContext: undefined, asks: false },
     {
-      name: "managed-network command",
-      networkApprovalContext: { host: "example.com", protocol: "https" },
-      asks: true,
+      name: "prompts when setting is off",
+      autoApprove: false,
+      method: "item/commandExecution/requestApproval" as const,
+      params: { itemId: "exec-1", command: "/bin/bash -lc 'rm -rf ./tmp'" },
+      expectAutoAccept: false,
     },
-  ] as const)("full access asks about a $name: $asks", ({ networkApprovalContext, asks }) =>
-    Effect.gen(function* () {
-      const { harness, thread } = yield* openCodexHarness({
-        scenario: `full-access-command-${asks}`,
-        client: {
-          onTurnStart: ({ threadId, turnId, controller }) =>
-            Effect.gen(function* () {
-              yield* controller.sendServerRequest("item/commandExecution/requestApproval", {
-                threadId,
-                turnId,
-                itemId: "exec-rm",
-                command: "/bin/bash -lc 'rm -rf ./node_modules'",
-                startedAtMs: 0,
-                ...(networkApprovalContext === undefined ? {} : { networkApprovalContext }),
-              });
-              yield* controller.completeTurn({ threadId, turnId, status: "completed" });
-            }),
-        },
-      });
-      const turn = yield* thread.startTurn("Clean node_modules.", {
-        runtimePolicy: { runtimeMode: "full-access" },
-      });
-      if (!asks) {
+    {
+      name: "auto-accepts dangerous command in default full access when enabled",
+      autoApprove: true,
+      method: "item/commandExecution/requestApproval" as const,
+      params: { itemId: "exec-1", command: "/bin/bash -lc 'rm -rf ./tmp'" },
+      expectAutoAccept: true,
+    },
+    {
+      name: "auto-accepts patch without grantRoot in default full access when enabled",
+      autoApprove: true,
+      method: "item/fileChange/requestApproval" as const,
+      params: { itemId: "patch-1" },
+      expectAutoAccept: true,
+    },
+    {
+      name: "keeps explicit approvalPolicy override with the user",
+      autoApprove: true,
+      method: "item/commandExecution/requestApproval" as const,
+      params: { itemId: "exec-1", command: "/bin/bash -lc 'rm -rf ./tmp'" },
+      approvalPolicy: "on-request" as const,
+      expectAutoAccept: false,
+    },
+    {
+      name: "keeps managed-network command approvals with the user",
+      autoApprove: true,
+      method: "item/commandExecution/requestApproval" as const,
+      params: {
+        itemId: "exec-1",
+        command: "curl https://example.com",
+        networkApprovalContext: { host: "example.com", protocol: "https" },
+      },
+      expectAutoAccept: false,
+    },
+    {
+      name: "keeps writeStdin prompts with the user",
+      autoApprove: true,
+      method: "item/commandExecution/requestApproval" as const,
+      params: { itemId: "exec-1", kind: "writeStdin", command: "y\n" },
+      expectAutoAccept: false,
+    },
+    {
+      name: "keeps grantRoot file-change approvals with the user",
+      autoApprove: true,
+      method: "item/fileChange/requestApproval" as const,
+      params: { itemId: "patch-1", grantRoot: "/workspace" },
+      expectAutoAccept: false,
+    },
+  ])(
+    "full access safety check setting: $name",
+    ({ autoApprove, method, params, approvalPolicy, expectAutoAccept }) =>
+      Effect.gen(function* () {
+        const { harness, thread } = yield* openCodexHarness({
+          scenario: "full-access-safety-setting",
+          client: {
+            onTurnStart: ({ threadId, turnId, controller }) =>
+              Effect.gen(function* () {
+                yield* controller.sendServerRequest(method, {
+                  threadId,
+                  turnId,
+                  startedAtMs: 0,
+                  ...params,
+                });
+                yield* controller.completeTurn({ threadId, turnId, status: "completed" });
+              }),
+          },
+        });
+        const turn = yield* thread.startTurn("Clean up scratch files.", {
+          runtimePolicy: {
+            runtimeMode: "full-access",
+            ...(approvalPolicy === undefined ? {} : { approvalPolicy }),
+          },
+        });
+        if (expectAutoAccept) {
+          assert.equal((yield* turn.awaitTerminal()).status, "completed");
+          assert.isEmpty(harness.requests());
+          return;
+        }
+        const request = yield* turn.awaitRequest();
+        assert.equal(
+          request.kind,
+          method === "item/fileChange/requestApproval" ? "file-change" : "command",
+        );
+        yield* turn.respond({ requestId: request.id, decision: "accept" });
         assert.equal((yield* turn.awaitTerminal()).status, "completed");
-        assert.isEmpty(harness.requests());
-        return;
-      }
-      const request = yield* turn.awaitRequest();
-      assert.equal(request.kind, "command");
-      yield* turn.respond({ requestId: request.id, decision: "accept" });
-      assert.equal((yield* turn.awaitTerminal()).status, "completed");
-    }).pipe(Effect.scoped, Effect.provide(layerAdapterTest)),
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(
+          Layer.merge(
+            layerAdapterTest,
+            ServerSettings.ServerSettingsService.layerTest({
+              autoApproveFullAccessSafetyChecks: autoApprove,
+            }),
+          ),
+        ),
+      ),
   );
 
   it.effect.each([

@@ -146,6 +146,14 @@ export function filterNewTaskBranches<T extends { readonly name: string }>(
     : branches.filter((branch) => refSearchMatches(branch.name, query));
 }
 
+export function resolveNewTaskBranchAfterModeChange(
+  previousMode: WorkspaceMode,
+  nextMode: WorkspaceMode,
+  branch: string | null,
+): string | null {
+  return previousMode === "local" && nextMode === "worktree" ? null : branch;
+}
+
 /**
  * A worktree with no chosen base starts from the default branch, and a local
  * selection the user just switched to follows the current checkout until refs

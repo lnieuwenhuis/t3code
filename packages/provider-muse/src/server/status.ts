@@ -15,6 +15,7 @@ import {
   museModelCapabilities,
   resolveMuseStartupTimeoutMs,
 } from "./modelCatalog.ts";
+import { museUsageLimitsBeforeTurn } from "./usageLimits.ts";
 import {
   buildServerProvider,
   COMPACT_SLASH_COMMAND,
@@ -155,6 +156,7 @@ export const checkMuseProviderStatus = Effect.fn("checkMuseProviderStatus")(func
       installed: true,
       version,
       auth: { status: "unknown" },
+      usageLimits: museUsageLimitsBeforeTurn(checkedAt),
       ...(models.length > 0
         ? { status: "ready" }
         : {

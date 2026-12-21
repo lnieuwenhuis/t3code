@@ -55,6 +55,7 @@ export function addStrokePoint(
 }
 
 export function openStrokePath(geometry: StrokeGeometry): string {
+  if (geometry.points.length === 1) return `${geometry.openPath} l 0.01 0.01`;
   const last = geometry.points[geometry.points.length - 1]!;
   return `${geometry.openPath} L ${last.x} ${last.y}`;
 }

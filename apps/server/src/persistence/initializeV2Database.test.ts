@@ -16,23 +16,42 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerConfig from "../config.ts";
 import * as SqlitePersistence from "./Sqlite.ts";
-import { runMigrations } from "./Migrations.ts";
+import { migrationManifest, runMigrations } from "./Migrations.ts";
+import PullRequestFilesViewed from "./Migrations/053_PullRequestFilesViewed.ts";
 import { initializeV2Database } from "./initializeV2Database.ts";
 import * as EventStore from "../orchestration-v2/EventStore.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as EventSink from "../orchestration-v2/EventSink.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 
-it.effect(
-  "snapshots V1, imports transcripts lazily, and preserves both databases across switches",
-  () => {
+const seedForkMigrations = Effect.fn("seedForkMigrations")(function* (through: 52 | 53 | 54) {
+  const sql = yield* SqlClient.SqlClient;
+  yield* runMigrations({ toMigrationInclusive: 52 });
+  if (through >= 53) {
+    yield* sql`CREATE INDEX idx_projection_turns_assistant_message_id
+      ON projection_turns(assistant_message_id) WHERE assistant_message_id IS NOT NULL`;
+    yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+      VALUES (53, 'ProjectionTurnsAssistantMessageIndex')`;
+  }
+  if (through === 54) {
+    yield* PullRequestFilesViewed;
+    yield* sql`INSERT INTO effect_sql_migrations (migration_id, name)
+      VALUES (54, 'PullRequestFilesViewed')`;
+    yield* sql`INSERT INTO pull_request_files_viewed
+      VALUES ('github', 'github.com', 'owner/repo', 7, 'reader', 'src/example.ts', 'revision', '2026-01-01')`;
+  }
+});
+
+it.effect.each([52, 53, 54] as const)(
+  "snapshots V1 through %s, imports transcripts lazily, and preserves both databases across switches",
+  (through) => {
     const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v1-v2-"));
     const sourcePath = NodePath.join(directory, "state.sqlite");
     const destinationPath = NodePath.join(directory, "statev2.sqlite");
     const threadId = ThreadId.make("legacy-thread");
     const seed = Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      yield* runMigrations({ toMigrationInclusive: 52 });
+      yield* seedForkMigrations(through);
       yield* sql`INSERT INTO projection_projects (project_id, title, workspace_root, scripts_json, created_at, updated_at)
       VALUES ('project', 'Project', '/tmp/project', '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')`;
       yield* sql`INSERT INTO projection_threads (thread_id, project_id, title, model_selection_json, runtime_mode, interaction_mode, created_at, updated_at)
@@ -47,19 +66,42 @@ it.effect(
       yield* seed;
       const original = NodeFS.readFileSync(sourcePath);
       const config = yield* ServerConfig.ServerConfig;
-      const layerDatabase = SqlitePersistence.layerConfig.pipe(
+      const databaseLayer = SqlitePersistence.layerConfig.pipe(
         Layer.provide(ServerConfig.layer({ ...config, dbPath: destinationPath })),
       );
-      const layerStores = Layer.mergeAll(
+      const stores = Layer.mergeAll(
         EventStore.layer,
         ProjectionStore.layer.pipe(Layer.provide(NodeCrypto.layerDigest)),
-      ).pipe(Layer.provideMerge(layerDatabase));
-      const layerSink = EventSink.layer.pipe(Layer.provide(layerStores));
-      const layerImporter = LegacyV1ThreadImporter.layer.pipe(
-        Layer.provideMerge(Layer.mergeAll(layerStores, layerSink)),
+      ).pipe(Layer.provideMerge(databaseLayer));
+      const sink = EventSink.layer.pipe(Layer.provide(stores));
+      const importer = LegacyV1ThreadImporter.layer.pipe(
+        Layer.provideMerge(Layer.mergeAll(stores, sink)),
       );
       yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
+        const history = yield* sql<{ migration_id: number; name: string }>`
+          SELECT migration_id, name FROM effect_sql_migrations ORDER BY migration_id`;
+        assert.deepEqual(
+          history.map((row) => [row.migration_id, row.name]),
+          migrationManifest.map(([id, name]) => [id, name]),
+        );
+        const columns = yield* sql<{ name: string }>`PRAGMA table_info(projection_threads)`;
+        assert.isTrue(columns.some((column) => column.name === "auto_settle_disabled_at"));
+        if (through === 54) {
+          const viewed = yield* sql`SELECT * FROM pull_request_files_viewed`;
+          assert.deepEqual(viewed, [
+            {
+              provider: "github",
+              host: "github.com",
+              repository: "owner/repo",
+              number: 7,
+              viewer: "reader",
+              path: "src/example.ts",
+              revision: "revision",
+              viewed_at: "2026-01-01",
+            },
+          ]);
+        }
         const legacy = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
         yield* legacy.reconcileShells;
         const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -84,13 +126,16 @@ it.effect(
         assert.isNotNull(imported[0]?.transcript_imported_at);
         yield* sql`CREATE TABLE v2_work (text TEXT)`;
         yield* sql`INSERT INTO v2_work VALUES ('Keep V2 work')`;
-      }).pipe(Effect.provide(layerImporter));
+      }).pipe(Effect.provide(importer));
       assert.deepEqual(NodeFS.readFileSync(sourcePath), original);
+      const initialized = NodeFS.readFileSync(destinationPath);
+      yield* initializeV2Database(destinationPath);
+      assert.deepEqual(NodeFS.readFileSync(destinationPath), initialized);
       const v1 = new NodeSqlite.DatabaseSync(sourcePath);
       try {
         assert.equal(
           v1.prepare("SELECT MAX(migration_id) AS id FROM effect_sql_migrations").get()?.id,
-          52,
+          through,
         );
         assert.equal(
           v1
@@ -108,7 +153,7 @@ it.effect(
         const sql = yield* SqlClient.SqlClient;
         assert.equal((yield* sql`SELECT text FROM v2_work`)[0]?.text, "Keep V2 work");
         assert.equal((yield* sql`SELECT title FROM projection_threads`)[0]?.title, "V1 thread");
-      }).pipe(Effect.provide(layerDatabase));
+      }).pipe(Effect.provide(databaseLayer));
     }).pipe(
       Effect.provide(
         ServerConfig.layerTest(directory, directory).pipe(Layer.provideMerge(NodeServices.layer)),
@@ -209,6 +254,55 @@ it.effect("starts fresh without V1 and never imports over existing V2 state", ()
     Effect.provide(
       ServerConfig.layerTest(directory, directory).pipe(Layer.provideMerge(NodeServices.layer)),
     ),
+    Effect.ensuring(Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true }))),
+  );
+});
+
+it.effect.each([
+  "later migration",
+  "wrong migration name",
+  "missing index",
+  "wrong index",
+  "wrong viewed schema",
+  "wrong earlier history",
+] as const)("refuses fork snapshots with %s before publishing V2", (scenario) => {
+  const directory = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-fork-refusal-"));
+  const sourcePath = NodePath.join(directory, "state.sqlite");
+  const destinationPath = NodePath.join(directory, "statev2.sqlite");
+  return Effect.gen(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* seedForkMigrations(54);
+      switch (scenario) {
+        case "later migration":
+          yield* sql`INSERT INTO effect_sql_migrations (migration_id, name) VALUES (55, 'UnknownForkMigration')`;
+          break;
+        case "wrong migration name":
+          yield* sql`UPDATE effect_sql_migrations SET name = 'UnknownForkMigration' WHERE migration_id = 54`;
+          break;
+        case "missing index":
+          yield* sql`DROP INDEX idx_projection_turns_assistant_message_id`;
+          break;
+        case "wrong index":
+          yield* sql`DROP INDEX idx_projection_turns_assistant_message_id`;
+          yield* sql`CREATE INDEX idx_projection_turns_assistant_message_id ON projection_turns(thread_id)`;
+          break;
+        case "wrong viewed schema":
+          yield* sql`ALTER TABLE pull_request_files_viewed ADD COLUMN unknown TEXT`;
+          break;
+        case "wrong earlier history":
+          yield* sql`UPDATE effect_sql_migrations SET name = 'UnknownForkMigration' WHERE migration_id = 52`;
+          break;
+      }
+    }).pipe(Effect.provide(NodeSqliteClient.layer({ filename: sourcePath })));
+    const original = NodeFS.readFileSync(sourcePath);
+    const result = yield* Effect.result(initializeV2Database(destinationPath));
+    assert.equal(result._tag, "Failure");
+    assert.isFalse(NodeFS.existsSync(destinationPath));
+    assert.deepEqual(NodeFS.readFileSync(sourcePath), original);
+    assert.deepEqual(NodeFS.readdirSync(directory), ["state.sqlite"]);
+  }).pipe(
+    Effect.provide(NodeServices.layer),
     Effect.ensuring(Effect.sync(() => NodeFS.rmSync(directory, { recursive: true, force: true }))),
   );
 });

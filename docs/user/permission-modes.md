@@ -13,6 +13,17 @@ Configure the default for new threads in **Settings → Threads → New threads 
 
 Permission modes never stop an agent from asking clarifying questions. Subagent approval requests appear in the parent conversation with the subagent's name so you can approve without switching threads.
 
+## Approval settings
+
+Under **Settings → Threads → Approvals**, turn on **Approve safety checks in Full access** to
+automatically approve eligible safety prompts from Codex and Claude Code. Claude's dangerous-removal
+check, organization policies, and your own ask rules still apply. Codex still asks for managed
+network access, terminal input, and folder-wide write grants.
+
+When a delegated subagent needs approval, its parent thread receives a notice. By default, only
+you can answer. Turn on **Parent agents can approve subagents** to let a parent agent inspect and
+answer pending approvals on its own delegated subagent threads.
+
 ## Remembering T3 Code tool approvals
 
 When Codex asks to run a built-in T3 Code tool, such as starting a delegate, choose **Always allow in this project** to remember your approval for that tool and Codex instance. New threads in the same project use the saved approval.

@@ -10,6 +10,7 @@ import {
   DesktopAppActivationResponse,
   type DesktopAppActivationPlatform,
   type DesktopAppActivationRequest,
+  type DesktopAppOpenWorkspaceRequest,
 } from "@t3tools/contracts";
 import {
   MACOS_SOCKET_RECLAIM_INTERVAL_MS,
@@ -89,7 +90,7 @@ async function sendDesktopAppActivationRequest(
     readonly address: DesktopAppControlAddress;
     readonly fallbackAddress?: DesktopAppControlAddress;
     readonly userId: number | undefined;
-    readonly request: DesktopAppActivationRequest;
+    readonly request: DesktopAppOpenWorkspaceRequest;
   },
   retryMs = input.request.platform === "darwin"
     ? MACOS_SOCKET_RECLAIM_INTERVAL_MS + SOCKET_RETRY_MS
