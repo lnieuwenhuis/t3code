@@ -1647,8 +1647,10 @@ export function PullRequestDetailPanel({
       ? summarizePullRequestChecks(detail.checks, resolve)
       : null;
   const reviewOutcomes =
-    detail && activity !== null && !detail.commentsTruncated
-      ? latestPullRequestReviewOutcomes(detail.comments, detail.commits)
+    detail &&
+    activity !== null &&
+    (!detail.commentsTruncated || detail.currentApprovers !== undefined)
+      ? latestPullRequestReviewOutcomes(detail)
       : null;
   const approvalCount =
     reviewOutcomes?.filter((entry) => entry.outcome === "approved" && !entry.stale).length ?? 0;
@@ -1962,7 +1964,7 @@ export function PullRequestDetailPanel({
                           <MiddleTruncate value={detail.headBranch} showTitle={false} />
                         </code>
                       }
-                      label={detail.headBranch}
+                      label={<bdi dir="ltr">{detail.headBranch}</bdi>}
                     />
                   </span>
                   <span className="ml-auto inline-flex shrink-0 items-baseline justify-end gap-2 text-2xs">
@@ -2400,6 +2402,7 @@ export function PullRequestDetailPanel({
                   environmentId={environmentId}
                   reference={reference}
                   active={tab === "guide"}
+                  getShortcutContext={getShortcutContext}
                   title={detail.title}
                   workspaceRoot={detail.workspaceRoot}
                   canComment={
