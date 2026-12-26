@@ -1,4 +1,5 @@
-import type { ServerProvider, SidebarUsageLimitsLayout } from "@t3tools/contracts";
+import type { ServerProvider } from "@t3tools/contracts/server";
+import type { SidebarUsageLimitsLayout } from "@t3tools/contracts/settings";
 import { collectLimitAccounts, collectLimitPools } from "@t3tools/shared/usageLimits";
 
 /** Neutral until a quarter is left, then warning, then destructive at a tenth. */

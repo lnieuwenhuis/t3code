@@ -13,7 +13,7 @@ import {
   PositiveInt,
   trimAsciiWhitespace,
   TrimmedNonEmptyString,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/baseSchemas";
 import { decodeJsonResult } from "@t3tools/shared/schemaJson";
 
 export interface NormalizedAzureDevOpsPullRequestRecord {

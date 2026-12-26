@@ -10,7 +10,8 @@ import {
 } from "@t3tools/client-runtime/connection";
 import type { RpcSession, WsRpcProtocolClient } from "@t3tools/client-runtime/rpc";
 import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell";
-import { EnvironmentId, type ServerConfig } from "@t3tools/contracts";
+import { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import { type ServerConfig } from "@t3tools/contracts/server";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as TestClock from "effect/testing/TestClock";

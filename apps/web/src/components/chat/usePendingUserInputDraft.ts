@@ -1,9 +1,7 @@
 import { seedUserInputDraftAnswers } from "@t3tools/client-runtime/state/thread-requests";
-import type {
-  OrchestrationV2RuntimeRequest,
-  ScopedThreadRef,
-  ThreadContextRecord,
-} from "@t3tools/contracts";
+import type { OrchestrationV2RuntimeRequest } from "@t3tools/contracts/orchestrationV2";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import type { ThreadContextRecord } from "@t3tools/contracts/composerContext";
 import { useEffectEvent, useLayoutEffect, useRef } from "react";
 import type { StoreApi } from "zustand";
 import { useComposerDraftStore, type DraftId } from "../../composerDraftStore";

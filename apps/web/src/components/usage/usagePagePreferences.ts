@@ -1,4 +1,4 @@
-import { UsageProviderKind } from "@t3tools/contracts";
+import { UsageProviderKind } from "@t3tools/contracts/usage";
 import { USAGE_WINDOW_IDS, type UsageWindowId } from "@t3tools/shared/usageFormat";
 import * as Schema from "effect/Schema";
 

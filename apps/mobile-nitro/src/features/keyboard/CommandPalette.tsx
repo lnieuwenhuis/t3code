@@ -19,11 +19,9 @@ import {
   type ShownOrder,
 } from "@t3tools/client-runtime/state/thread-search";
 import { pickTriageEnvironment } from "@t3tools/client-runtime/state/triage-target";
-import {
-  type EnvironmentId,
-  type ScopedThreadRef,
-  THREAD_JUMP_KEYBINDING_COMMANDS,
-} from "@t3tools/contracts";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
+import type { ScopedThreadRef } from "@t3tools/contracts/environment";
+import { THREAD_JUMP_KEYBINDING_COMMANDS } from "@t3tools/contracts/keybindings";
 import {
   foldSearchQuery,
   isMessageWordMatch,
@@ -36,7 +34,7 @@ import {
 import { searchMatchHintLabel } from "@t3tools/shared/paletteSearchCopy";
 import { POP_DIRECTIONAL_ISOLATE, textDirectionIsolate } from "@t3tools/shared/textDirection";
 import { T3UIKit } from "app-t3uikit";
-import { Atom } from "effect/reactivity";
+import * as Atom from "effect/reactivity/Atom";
 import { msg } from "gt-i18n";
 import {
   createContext,
@@ -127,6 +125,7 @@ const ACTION_ICONS: Readonly<Record<string, string>> = {
   environments: "desktopcomputer",
   scheduledTasks: "clock",
   usage: "chart.bar.xaxis",
+  wrapped: "star",
   archive: "archivebox",
   triage: "stethoscope",
   agents: "person.2",
@@ -476,6 +475,13 @@ function OpenCommandPaletteContent() {
         run: () => openAppLink({ kind: "settings", screen: { name: "HomeWidgets" } }),
       },
       {
+        key: "wrapped",
+        kind: "action",
+        title: m(msg("Open Wrapped 2026")),
+        searchTerms: ["wrapped", "year", "recap", "review", "stats", "share"],
+        run: () => openTabDetail("UsageTab", "Wrapped"),
+      },
+      {
         key: "usage",
         kind: "action",
         title: m(msg({ context: "command, opens usage settings" })`Usage`),
@@ -564,8 +570,8 @@ function OpenCommandPaletteContent() {
         ["agents", m(msg("Agents")), ["agents", "subagents", "workers"]],
         ["files", m(msg("Go to file")), ["open", "files", "browse", "search"]],
         ["terminal", m(msg("Open terminal")), ["shell", "console"]],
-        ["review", m(msg("Review changes")), ["diff", "git", "pull request"]],
-        ["copyThreadReference", m(msg("Copy PR link or thread")), ["reference", "clipboard"]],
+        ["review", m(msg("Review changes")), ["diff", "git", "pull request", "merge request"]],
+        ["copyThreadReference", m(msg("Copy PR link or thread")), ["mr", "reference", "clipboard"]],
       ] as const;
       actions.push(
         ...threadActions.map(([command, title, searchTerms]) => ({

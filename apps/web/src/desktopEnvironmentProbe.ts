@@ -3,8 +3,8 @@ import type { EnvironmentShellState } from "@t3tools/client-runtime/state/shell"
 import type {
   DesktopAppActivationResponse,
   DesktopAppEnvironmentProbeRequest,
-  EnvironmentId,
-} from "@t3tools/contracts";
+} from "@t3tools/contracts/desktopAppActivation";
+import type { EnvironmentId } from "@t3tools/contracts/baseSchemas";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as SubscriptionRef from "effect/SubscriptionRef";
